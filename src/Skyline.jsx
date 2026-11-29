@@ -120,7 +120,7 @@ const build = (W, H, river) => LAYERS.map((L) => {
     for (let n = 0; n < ks.length; n++) { ks[n] = rnd(sd * 7 + n * 3.7); ph[n] = rnd(sd * 13 + n * 5.1) }
     const inRiver = river && L.key !== 'far' && x + w > river.x0 - 4 && x < river.x1 + 4  // the near and middle towers leave room for the river
     const sign = L.key === 'near' && style < 3 && rnd(sd + 300) > 0.62 ? { col: NEON[Math.floor(rnd(sd + 310) * 4)], w: Math.min(34, w * 0.7) } : null
-    if (!inRiver) list.push({ x, w, full, delay: rnd(sd + 90) * 0.3, style, cols, rows, ks, ph, pad: (w - (cols * (L.ws + 3) - 3)) / 2, h: 0, gr: 0, sign, smoke: L.key !== 'far' && style < 2 && !sign && rnd(sd + 400) > 0.4 ? rnd(sd + 410) : -1 })
+    if (!inRiver) list.push({ x, w, full, delay: rnd(sd + 90) * 0.3, style, cols, rows, ks, ph, pad: (w - (cols * (L.ws + 3) - 3)) / 2, h: 0, gr: 0, sign, mat: Math.floor(rnd(sd + 500) * 4), smoke: L.key !== 'far' && style < 2 && !sign && rnd(sd + 400) > 0.4 ? rnd(sd + 410) : -1 })
     x += w + L.gap
   }
   list.crane = -1  // the near tower that finishes last gets the crane
@@ -145,6 +145,9 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
     const cv = ref.current, g = cv.getContext('2d')
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches
     let W = 0, H = 0, raf = 0, last = 0, offAt = 0, bld = [], mx = 0, tx = 0
+    // Detail adapts to the device: qlv 2 is everything, 1 drops the finest touches, 0 keeps only the essentials. It is lowered when drawing
+    // is slow or frames arrive late (and raised again after a quiet spell), and the canvas resolution is capped, never raised again.
+    let qlv = 2, ema = 8, ems = 33, lastQ = 0, dprCap = 1.5
     let shown = still ? live.current.pct / 100 : 0  // the city builds itself up when the app opens
     let night = live.current.dark ? 1 : 0           // 0 = day, 1 = night; glides when the theme changes
     let todAmt = live.current.tod ? 1 : 0           // how much the sky follows the clock; glides when switched
@@ -152,7 +155,7 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
     const drops = Array.from({ length: 260 }, (_, i) => ({ x: rnd(i), y: rnd(i + 50), v: 0.7 + rnd(i + 90) * 0.6, l: 9 + rnd(i + 130) * 9, z: i % 100 < 45 ? 0 : i % 100 < 85 ? 1 : 2 }))  // z: far, middle and near rain
     const flakes = Array.from({ length: 110 }, (_, i) => ({ x: rnd(i + 300), y: rnd(i + 350), v: 0.5 + rnd(i + 390) * 0.8, r: 1 + rnd(i + 430) * 1.8, ph: rnd(i + 470) * 6.3 }))
     // the street: a river, lamps, traffic lights, cars that stop at red, people, and a firework show at 100%
-    const world = { river: null, lamps: [], lights: [], trees: [] }
+    const world = { river: null, lamps: [], lights: [], trees: [], props: [] }
     const cars = Array.from({ length: 17 }, (_, i) => {
       const bus = i % 7 === 3, suv = !bus && i % 3 === 1, base = 26 + rnd(i + 900) * 52
       return { i, dir: i % 2 ? -1 : 1, bus, suv, len: (bus ? 26 : suv ? 17 : 15) * CAR_Z, base, v: base, x: 0 }
@@ -192,7 +195,8 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
     let gloomNow = 0           // how grey the weather is (rain, snow, fog); people switch their lights on when it is
     let snowCap = 0, sPart = 0, sKind = 'off', bo = 0, bv = 0, cr = { s: 0, v: 0, pjx: 0, pvx: 0 }  // snow on the roofs (0-1), how visible the season's falling things are, which season they are, how far the bridge is open
     const shed = []  // leaves and petals that have come off the trees: they fall, land on the pavement, and fade
-    let au = 0  // how visible the northern lights are right now
+    const auCv = document.createElement('canvas'), auG = auCv.getContext('2d'), AUQ = 0.25  // a quarter-size scratch canvas for the aurora
+    let au = 0, auNext = 0  // how visible the northern lights are right now, and when the scratch canvas is next redrawn
     let auCur = live.current.aurora, auPrev = auCur, auX = 1  // the colours in use, the ones fading out, and how far the change has got
     const strips = {}  // aurora curtain slices: bright at the bottom edge, fading upward
     const strip = (rgb) => strips[rgb] ||= (() => {
@@ -207,7 +211,7 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
     if (!glow.current.acc) glow.current.acc = glowSprite(ac.current)
 
     const size = () => {
-      const r = Math.min(devicePixelRatio || 1, 2)
+      const r = Math.min(devicePixelRatio || 1, dprCap)
       W = innerWidth; H = innerHeight
       cv.width = W * r; cv.height = H * r
       g.setTransform(r, 0, 0, r, 0, 0)
@@ -222,6 +226,13 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
         if (world.lamps.some((lx) => Math.abs(lx + 2 - x) < 16)) continue
         world.trees.push({ x, pine: rnd(i + 4010) < 0.3, h: 0.8 + rnd(i + 4020) * 0.5, ph: rnd(i + 4030) * 6.3, v: rnd(i + 4040) * 2 - 1, d: rnd(i + 4050) * 0.5 })
       }
+      world.props = []  // benches, bus shelters, bins and hydrants along the pavement
+      for (let x = 70, i = 0; x < W - 30; x += 150 + rnd(i + 5000) * 210, i++) {
+        if (world.river && x > world.river.x0 - 20 && x < world.river.x1 + 20) continue
+        if (world.lamps.some((lx) => Math.abs(lx + 2 - x) < 24) || world.trees.some((tr) => Math.abs(tr.x - x) < 22)) continue
+        world.props.push({ x, kind: Math.floor(rnd(i + 5010) * 4) })
+      }
+      auCv.width = Math.ceil(W * AUQ); auCv.height = Math.ceil(H * 0.5 * AUQ)
       bld = build(W, H, world.river)
     }
     const initWorld = () => {
@@ -270,18 +281,33 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
     const drawLayer = (li, p, t, c, ox, boost) => {
       const L = LAYERS[li], list = bld[li], base = H - ROAD, ws = L.ws
       // a facade gets depth: sky light at the top fading to shadow, a darker side away from the light, and thin floor lines
-      const facade = (fx, fy, fw, fh) => {
+      const facade = (fx, fy, fw, fh, mat) => {
+        if (qlv < 1) return
         g.globalAlpha = L.body * 0.9 * (1 - 0.35 * night); g.drawImage(shade, fx, fy, fw, fh)
         g.globalAlpha = 0.13; g.fillStyle = '#000'; g.fillRect(fx + fw * 0.82, fy, fw * 0.18, fh)
-        g.globalAlpha = 0.07; for (let yy = base - 6 - ws; yy > fy + 6; yy -= (ws + 5) * 3) g.fillRect(fx, yy, fw, 1)
         g.globalAlpha = 0.2; g.fillRect(fx - 0.5, fy, fw + 1, 1.6)  // the roof ledge
+        if (qlv < 2) return
+        g.globalAlpha = 0.07; for (let yy = base - 6 - ws; yy > fy + 6; yy -= (ws + 5) * 3) g.fillRect(fx, yy, fw, 1)
+        if (mat === 1) {  // glass: vertical mullions and a soft streak of sky reflected across it
+          g.globalAlpha = 0.07; g.fillStyle = '#ffffff'; for (let mxl = fx + 8; mxl < fx + fw - 2; mxl += 8) g.fillRect(mxl, fy, 0.8, fh)
+          g.globalAlpha = 0.07 * (1 - night * 0.6); g.beginPath(); g.moveTo(fx + fw * 0.15, fy); g.lineTo(fx + fw * 0.4, fy); g.lineTo(fx + fw * 0.05, fy + fh * 0.7); g.lineTo(fx, fy + fh * 0.7); g.closePath(); g.fill()
+        } else if (mat === 2 && li === 2) {  // brick (near towers): horizontal courses
+          g.globalAlpha = 0.06; g.fillStyle = '#000'; for (let by2 = fy + 3; by2 < fy + fh; by2 += 7) g.fillRect(fx, by2, fw, 0.8)
+        } else if (mat === 3) {  // steel: a grid of panels
+          g.globalAlpha = 0.07; g.fillStyle = '#000'
+          for (let sx3 = fx + 16; sx3 < fx + fw; sx3 += 16) g.fillRect(sx3, fy, 0.7, fh)
+          for (let sy3 = fy + 20; sy3 < fy + fh; sy3 += 20) g.fillRect(fx, sy3, fw, 0.7)
+        }
       }
       const glassC = mix('#7f9cc4', '#08152b', night)
+      // building materials: plain concrete, blue glass curtain wall, brick, dark steel (each tints the body a little)
+      const matTint = [null, mix('#6fa8dc', '#1f4f86', night), mix('#b9765c', '#5a2f24', night), mix('#4b5568', '#1b2433', night)]
+      const matC = matTint.map((tc) => (tc ? mix(c[L.key], tc, 0.26) : c[L.key]))
       // bodies and roofs
       for (const b of list) {
         const gr = ss(p * 1.3 - b.delay), h = b.full * (0.3 + 0.7 * gr), top = base - h, x = b.x + ox
         b.h = h; b.gr = gr
-        g.globalAlpha = L.body; g.fillStyle = c[L.key]
+        g.globalAlpha = L.body; g.fillStyle = matC[b.mat]
         if (b.style === 1) {  // stepped: a wide base and a narrower top tier
           g.fillRect(x, base - h * 0.72, b.w, h * 0.72 + 10)
           g.fillRect(x + b.w * 0.19, top, b.w * 0.62, h * 0.28 + 1)
@@ -289,9 +315,9 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
           g.beginPath(); g.moveTo(x, base + 10); g.lineTo(x, top); g.lineTo(x + b.w, top + h * 0.14); g.lineTo(x + b.w, base + 10); g.fill()
         } else g.fillRect(x, top, b.w, h + 10)
         if (gr > 0.3) {
-          if (b.style === 1) { facade(x, base - h * 0.72, b.w, h * 0.72 + 10); facade(x + b.w * 0.19, top, b.w * 0.62, h * 0.28 + 1) }
-          else if (b.style === 2) facade(x, top + h * 0.14, b.w, h * 0.86 + 10)
-          else facade(x, top, b.w, h + 10)
+          if (b.style === 1) { facade(x, base - h * 0.72, b.w, h * 0.72 + 10, b.mat); facade(x + b.w * 0.19, top, b.w * 0.62, h * 0.28 + 1, b.mat) }
+          else if (b.style === 2) facade(x, top + h * 0.14, b.w, h * 0.86 + 10, b.mat)
+          else facade(x, top, b.w, h + 10, b.mat)
         }
         if (li === 2 && gr > 0.6) {  // a lit shopfront with a striped awning at the foot of each near building
           const sh = rnd(b.x * 0.37 + 9)
@@ -300,7 +326,7 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
           g.globalAlpha = 0.4; for (let dx = x + 3 + 9; dx < x + b.w - 8; dx += 9) if (Math.abs(dx - (x + b.w * 0.5)) > 4) g.fillRect(dx, base - 11, 1, 9)  // shop window frames
           g.globalAlpha = 0.75 - 0.2 * night; g.fillStyle = NEON[Math.floor(sh * 4)]; g.fillRect(x + 3, base - 14, b.w - 6, 3)
           g.globalAlpha = 0.3; g.fillStyle = '#ffffff'; for (let sx2 = x + 3; sx2 < x + b.w - 7; sx2 += 8) g.fillRect(sx2, base - 14, 4, 3)
-          if (night > 0.05) { g.globalAlpha = night * 0.4; g.drawImage(glow.current.warm, x + b.w * 0.5 - b.w * 0.55, base - 24, b.w * 1.1, 26) }
+          if (night > 0.05 && qlv >= 1) { g.globalAlpha = night * 0.4; g.drawImage(glow.current.warm, x + b.w * 0.5 - b.w * 0.55, base - 24, b.w * 1.1, 26) }
         }
         if (snowCap > 0.02 && gr > 0.5) {  // winter: a white cap of snow on each roof
           g.globalAlpha = Math.min(1, L.body * 1.25) * snowCap; g.fillStyle = mix('#ffffff', '#c9d9ee', night * 0.5)
@@ -317,6 +343,14 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
         } else if (b.style === 4 && gr > 0.9) {  // rooftop water tank
           g.fillRect(x + b.w * 0.25, top - 8, b.w * 0.3, 5)
           g.fillRect(x + b.w * 0.27, top - 3, 1.5, 3); g.fillRect(x + b.w * 0.5, top - 3, 1.5, 3)
+        } else if (b.style === 0 && gr > 0.9 && li > 0) {  // plain roofs: air-conditioning units, and sometimes an antenna with a blinking light
+          const rr = rnd(b.x * 0.19 + 3)
+          g.globalAlpha = L.body; g.fillStyle = mix(c[L.key], '#000000', 0.25)
+          g.fillRect(x + b.w * 0.15, top - 4, b.w * 0.22, 4); g.fillRect(x + b.w * 0.45, top - 3, b.w * 0.14, 3)
+          if (rr > 0.5) {
+            g.fillRect(x + b.w * 0.8, top - 14, 1, 14); g.fillRect(x + b.w * 0.8 - 3, top - 11, 7, 1)
+            if (li === 2 && rr > 0.7 && !still && (t / 1300 + rr * 7) % 1 < 0.14) { g.globalAlpha = 0.9; g.fillStyle = '#f43f5e'; g.beginPath(); g.arc(x + b.w * 0.8 + 0.5, top - 15, 1.6, 0, 7); g.fill() }
+          }
         }
         if (b.sign && gr > 0.92) {  // rooftop billboard: a dim panel by day, glowing and flickering neon at night
           const sx = x + b.w / 2 - b.sign.w / 2, sy = top - 15, fl = still ? 1 : (t / (900 + b.x * 3)) % 1 < 0.04 ? 0.25 : 1
@@ -341,6 +375,25 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
           }
         }
       }
+      if (qlv >= 1) {  // the glass panes (dark or sky-tinted even when unlit): all of a building's panes in one path, so it costs one fill
+        g.fillStyle = glassC; g.globalAlpha = L.body * (0.55 - 0.15 * night)
+        for (const b of list) {
+          const x = b.x + ox, top = base - b.h, stepH = b.style === 1 ? b.h * 0.72 : b.h
+          g.beginPath()
+          for (let r = 0; r < b.rows; r++) {
+            const wy = base - (li === 2 ? 20 : 6) - ws - r * (ws + 5)
+            if (wy < top + 6) break
+            const upper = b.style === 1 && base - wy > stepH
+            for (let cc = 0; cc < b.cols; cc++) {
+              const wx = x + b.pad + cc * (ws + 3)
+              if (upper && (wx < x + b.w * 0.19 + 2 || wx + ws > x + b.w * 0.81 - 2)) continue
+              if (b.style === 2 && wy < top + b.h * 0.14 * ((wx - x) / b.w) + 6) continue
+              g.rect(wx, wy, ws - 2, ws)
+            }
+          }
+          g.fill()
+        }
+      }
       // windows: each is lit once progress passes its own fixed rank, fading in smoothly
       const sweep = (t / 7000) % 1.4 - 0.2
       for (const b of list) {
@@ -353,7 +406,7 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
             const wx = x + b.pad + cc * (ws + 3)
             if (upper && (wx < x + b.w * 0.19 + 2 || wx + ws > x + b.w * 0.81 - 2)) continue
             if (b.style === 2 && wy < top + b.h * 0.14 * ((wx - x) / b.w) + 6) continue
-            g.globalAlpha = L.body * (0.55 - 0.15 * night); g.fillStyle = glassC; g.fillRect(wx, wy, ws - 2, ws)  // the pane itself: dark or sky-tinted glass even when unlit
+            if (li === 2 && qlv >= 2) { g.globalAlpha = 0.22; g.fillStyle = '#000'; g.fillRect(wx + (ws - 2) / 2, wy, 1, ws) }  // window frame
             const n = r * b.cols + cc, k = b.ks[n], u = ss((p - k) / 0.1)
             if (u <= 0.01) continue
             let a = L.win * u * (1 + 0.7 * gloomNow)  // more rooms are lit when it is grey outside
@@ -362,14 +415,16 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
               if (q > 0.6) a *= 1 - 0.8 * ss((q - 0.6) / 0.25)
             }
             if (boost > 0) a += boost * 0.5 * Math.max(0, 1 - Math.abs(wx / W - sweep) * 7)  // when the day is done, a wave of light runs across
-            if (night > 0.05 && li > 0 && a > 0.1) {  // soft halo around lit windows at night
+            if (night > 0.05 && li > 0 && a > 0.1 && b.ph[n] < 0.55 && (qlv >= 2 || (qlv === 1 && li === 2))) {  // soft halo around lit windows at night
               const sz = ws * 3.4
               g.globalAlpha = Math.min(1, a * night * (li === 2 ? 0.55 : 0.4))
               g.drawImage(k < 0.3 ? glow.current.warm : glow.current.acc, wx + (ws - 2) / 2 - sz / 2, wy + ws / 2 - sz / 2, sz, sz)
             }
-            g.globalAlpha = a > 1 ? 1 : a
-            g.fillStyle = k > 0.92 ? '#dbeafe' : k < 0.3 ? c.warm : c.win
-            g.fillRect(wx, wy, ws - 2, ws)
+            const blind = li > 0 && k > 0.62 && k < 0.74, wh = blind ? ws * 0.55 : ws
+            if (k > 0.945 && !still) { g.globalAlpha = Math.min(1, a) * (0.55 + 0.45 * Math.sin(t / 120 + b.ph[n] * 60)); g.fillStyle = '#93c5fd' }  // a TV flickering in the room
+            else { g.globalAlpha = a > 1 ? 1 : a; g.fillStyle = k > 0.92 ? '#dbeafe' : k < 0.3 ? c.warm : c.win }
+            g.fillRect(wx, wy, ws - 2, wh)
+            if (blind) { g.globalAlpha = Math.min(1, a) * 0.3; g.fillStyle = '#d9c9a0'; g.fillRect(wx, wy + wh, ws - 2, ws - wh) }  // blinds pulled half down
           }
         }
       }
@@ -448,18 +503,23 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
       if (live.current.aurora !== auCur) { auPrev = auCur; auCur = live.current.aurora; auX = still ? 1 : 0 }
       auX += (1 - auX) * (still ? 1 : 1 - Math.exp(-dt / 350)); if (auX > 0.995) auX = 1
       if (au > 0.01) {
-        g.globalCompositeOperation = 'lighter'
-        const skyOf = (id) => (AURORA_THEMES.find((a) => a.id === id) || AURORA_THEMES[0]).sky
-        for (let k = 0; k < 3; k++) {
+        if (t >= auNext || t < auNext - 5000) {  // the curtains move slowly, so the small scratch picture is redrawn about ten times a second and reused in between
+          auNext = t + 90
+          auG.clearRect(0, 0, auCv.width, auCv.height); auG.globalCompositeOperation = 'lighter'
+          const skyOf = (id) => (AURORA_THEMES.find((a) => a.id === id) || AURORA_THEMES[0]).sky
+          for (let k = 0; k < 3; k++) {
           const tt = still ? 0 : t, by = H * (0.14 + 0.08 * k)
           const layers = auX < 1 ? [[strip(skyOf(auPrev)[k]), 1 - auX], [strip(skyOf(auCur)[k]), auX]] : [[strip(skyOf(auCur)[k]), 1]]
-          for (let x = -10; x < W + 10; x += 5) {
+          for (let x = -10; x < W + 10; x += 10) {
             const y = by + Math.sin(x / W * 3 + tt / 9000 * (1 + k * 0.3) + k * 2) * H * 0.04 + Math.sin(x / 130 + tt / 5000) * 8
             const hh = H * (0.15 + 0.06 * Math.sin(x / 90 + tt / 4000 + k))
             const a0 = au * 0.36 * (0.3 + 0.7 * Math.sin(x / 170 + tt / 7000 + k * 1.7) ** 2)
-            for (const [sprite, wgt] of layers) { g.globalAlpha = a0 * wgt; g.drawImage(sprite, x, y - hh, 16, hh) }
+            for (const [sprite, wgt] of layers) { auG.globalAlpha = a0 * wgt; auG.drawImage(sprite, x * AUQ, (y - hh) * AUQ, 26 * AUQ, hh * AUQ) }
+          }
           }
         }
+        g.globalCompositeOperation = 'lighter'; g.globalAlpha = 1
+        g.drawImage(auCv, 0, 0, auCv.width / AUQ, auCv.height / AUQ)
         g.globalCompositeOperation = 'source-over'
       }
       if (!still) {
@@ -558,6 +618,13 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
         g.globalCompositeOperation = 'source-over'
       }
 
+      // distant hills on the horizon, fading into the haze behind the far towers
+      for (let k = 0; k < 2; k++) {
+        g.fillStyle = mix(mix('#a9bdd6', '#243f5f', night), mix('#8fa6c2', '#1b3350', night), k); g.globalAlpha = (0.3 + 0.12 * k) * (1 - 0.3 * gloom)
+        g.beginPath(); g.moveTo(0, H)
+        for (let hx2 = 0; hx2 <= W + 24; hx2 += 24) g.lineTo(hx2 - mx * (3 + 4 * k), H * 0.68 + k * 22 - (Math.sin(hx2 / (170 - k * 40) + k * 2.1) * 26 + Math.sin(hx2 / (63 + k * 11) + k) * 9 + 30))
+        g.lineTo(W + 24, H); g.closePath(); g.fill()
+      }
       // --- city ---
       const gl = g.createLinearGradient(0, H, 0, H * 0.45)
       gl.addColorStop(0, `rgba(${ac.current},${0.03 + 0.1 * shown})`); gl.addColorStop(1, `rgba(${ac.current},0)`)
@@ -704,6 +771,8 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
       }
       // pavement and street lamps (they switch on at dusk)
       g.globalAlpha = 0.5; g.fillStyle = mix('#c4d0e0', '#1a3a5c', night); g.fillRect(0, H - ROAD - 2, W, 2)
+      g.globalAlpha = 0.18; g.fillStyle = mix('#ffffff', '#6b86a8', night); g.fillRect(0, H - ROAD - 2, W, 0.8)  // kerb edge catching the light
+      g.globalAlpha = 0.07; g.fillStyle = '#000'; for (let tj = 5; tj < W; tj += 14) g.fillRect(tj, H - ROAD - 1.2, 0.8, 1.2)  // paving joints
       const lampAmt = Math.max(night, cn, dusk * 0.7)
       for (const lx of world.lamps) {
         g.save(); g.translate(lx, H - ROAD); g.scale(CAR_Z, CAR_Z); g.translate(-lx, -(H - ROAD))
@@ -758,6 +827,23 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
             if (sT === 'autumn') for (let k = 0; k < 5; k++) { g.globalAlpha = 0.7 * sPart; g.fillStyle = LEAF[k % 5]; g.fillRect(tr.x + (rnd(tr.ph * 5 + k) - 0.5) * 22, base + 0.5 + (k % 2) * 2, 2, 1.2) }  // fallen leaves
           }
         }
+      }
+      for (const pr of world.props) {  // street furniture
+        const dkp = night * 0.55
+        g.save(); g.translate(pr.x, H - ROAD); g.scale(CAR_Z, CAR_Z); g.globalAlpha = 0.92
+        if (pr.kind === 0) {  // bench
+          g.fillStyle = mix('#8a5a2b', '#2b1b10', dkp); g.fillRect(-8, -4, 16, 1.6); g.fillRect(-8, -8, 16, 1.2)
+          g.fillStyle = mix('#475569', '#1e293b', dkp); g.fillRect(-7, -3, 1, 3); g.fillRect(6, -3, 1, 3)
+        } else if (pr.kind === 1) {  // bus shelter with a lit panel
+          g.fillStyle = mix('#64748b', '#1e293b', dkp); g.fillRect(-11, -15, 1, 15); g.fillRect(10, -15, 1, 15); g.fillRect(-12, -16, 24, 2)
+          g.globalAlpha = 0.18 + 0.35 * night; g.fillStyle = c.warm; g.fillRect(-9, -13, 18, 10)
+          g.globalAlpha = 0.9; g.fillStyle = mix('#8a5a2b', '#2b1b10', dkp); g.fillRect(-6, -4, 12, 1.2)
+        } else if (pr.kind === 2) {  // litter bin
+          g.fillStyle = mix('#475569', '#1e293b', dkp); g.fillRect(-3, -6, 6, 6); g.fillRect(-3.6, -7, 7.2, 1.2)
+        } else {  // fire hydrant
+          g.fillStyle = '#dc2626'; g.fillRect(-1.5, -5, 3, 5); g.fillRect(-2.3, -6.2, 4.6, 1.4); g.fillRect(-3, -3.5, 6, 1)
+        }
+        g.restore()
       }
       if (shed.length) {  // leaves and petals in the air: they fall to a terminal speed, flutter, drift with the wind, land, and fade after a few seconds
         const sec3 = Math.min(dt, 100) / 1000, base2 = H - ROAD, dk2 = night * 0.3
@@ -847,6 +933,9 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
           }
           g.globalAlpha = al; g.fillStyle = '#0f172a'  // wheels
           g.beginPath(); g.arc(len * 0.22, -0.9, 1.5, 0, 7); g.arc(len * 0.78, -0.9, 1.5, 0, 7); g.fill()
+          g.fillStyle = '#94a3b8'; g.beginPath(); g.arc(len * 0.22, -0.9, 0.6, 0, 7); g.arc(len * 0.78, -0.9, 0.6, 0, 7); g.fill()  // wheel hubs
+          if (!bus) { g.globalAlpha = al * 0.25; g.fillStyle = '#000'; g.fillRect(len * 0.5, -3.7, 0.5, 2.6) }  // door seam
+          if (!bus && i % CAR_COLORS.length === 2) { g.globalAlpha = al; g.fillStyle = '#fef3c7'; g.fillRect(len * 0.44, -7.7, len * 0.16, 1.3) }  // taxi roof sign
           g.fillStyle = '#fff4c2'; g.fillRect(len - 1.2, -3, 1.2, 1.3)  // headlight
           g.fillStyle = '#f87171'; g.globalAlpha = al * ((c2.acc || 0) < -15 ? 1 : 0.7); g.fillRect(0, -3, 1.2, 1.3)  // tail light (brighter while braking)
           g.restore()
@@ -860,7 +949,7 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
       if (wr > 0.01) {  // rain: three depths of streaks, light haze round the lamps, splashes and ripples on the road, ground spray, and lightning
         const sec = Math.min(dt, 100) / 1000, lit = mix('#8fb3d9', '#c9defa', night)
         g.lineCap = 'round'
-        for (let z = 0; z < 3; z++) {  // far drops are short, faint and slow; near drops are long, bright and fast
+        for (let z = qlv < 2 ? 1 : 0; z < 3; z++) {  // far drops are short, faint and slow; near drops are long, bright and fast
           const spd = [0.9, 1.35, 2][z], slant = [0.4, 0.7, 1][z]
           g.strokeStyle = lit; g.lineWidth = [0.7, 1, 1.5][z]; g.globalAlpha = [0.2, 0.34, 0.5][z] * wr; g.beginPath()
           for (const d of drops) {
@@ -999,8 +1088,16 @@ export default function Skyline({ pct, dark, accent, show = true, tod = true, we
       if (document.hidden) { last = 0; return }  // nothing while the window is hidden
       // once faded out, stop drawing; it picks up again when shown
       if (!live.current.show) { offAt ||= t; if (t - offAt > 1000) { last = 0; return } } else offAt = 0
-      const dt = last ? Math.min(t - last, 100) : 16
-      last = t; draw(t, dt)
+      if (last && t - last < 28) return  // about 30 frames a second is plenty for a background, and halves the work
+      const dt = last ? Math.min(t - last, 100) : 16, iv = last ? t - last : 33
+      last = t
+      const t0 = performance.now(); draw(t, dt); const cost = performance.now() - t0
+      ema += (cost - ema) * 0.1; ems += (Math.min(iv, 200) - ems) * 0.1
+      lastQ ||= t
+      if (t - lastQ > 3000) {
+        if ((ema > 11 || ems > 48) && qlv > 0) { qlv--; lastQ = t; if (qlv === 0 && dprCap > 1) { dprCap = 1; size() } }
+        else if (ema < 4.5 && ems < 38 && qlv < 2 && t - lastQ > 12000) { qlv++; lastQ = t }
+      }
     }
     redraw.current = () => draw(0)
     size(); initWorld(); draw(0)

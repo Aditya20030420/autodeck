@@ -702,6 +702,23 @@ export default function TodoApp() {
   useEffect(() => { document.documentElement.dataset.accent = accent }, [accent])
   useEffect(() => { document.documentElement.dataset.size = textSize }, [textSize])
   const [volume, setVolume] = useLocalStorage('todo.volume', 0.8)    // master sound volume 0–1
+  // what the header slider shows: muting glides it down to 0 and unmuting glides it back; dragging it follows the finger directly
+  const [vShown, setVShown] = useState(soundOn ? volume : 0)
+  const vRef = useRef(vShown), onRef = useRef(soundOn)
+  useEffect(() => {
+    const to = soundOn ? volume : 0, from = vRef.current
+    if (onRef.current === soundOn || from === to) { onRef.current = soundOn; vRef.current = to; setVShown(to); return }
+    onRef.current = soundOn
+    let raf, t0
+    const step = (t) => {
+      t0 ??= t
+      const k = Math.min((t - t0) / 450, 1), e = 1 - (1 - k) ** 3
+      vRef.current = from + (to - from) * e; setVShown(vRef.current)
+      if (k < 1) raf = requestAnimationFrame(step)
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  }, [soundOn, volume])
   const [hpAlarm, setHpAlarm] = useLocalStorage('todo.hpAlarm', true) // loud alarm for high-priority reminders
   const [remDefaults, setRemDefaults] = useLocalStorage('todo.remDefaults', { lead: 0, repeat: 0 })
   const [categories, setCategories] = useLocalStorage('todo.categories', DEFAULT_CATEGORIES)
@@ -1322,7 +1339,7 @@ export default function TodoApp() {
         <UpdateBanner />
 
         {/* Brand */}
-        <div className="animate-fade-in mb-6 flex flex-wrap items-center gap-3">
+        <div className="animate-fade-in relative z-30 mb-6 flex flex-wrap items-center gap-3">
           {/* the name sits on its own glass pill, so its colours read the same over any background */}
           <button type="button" title="Go to Tasks" aria-label="AutoDeck, go to the Tasks tab"
             onClick={() => {
@@ -1354,13 +1371,26 @@ export default function TodoApp() {
               notify && !muted ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
             }`} />
           </IconButton>
-          <IconButton
-            title={soundOn ? 'Sound on — click to mute sounds' : 'Sound off — click to enable sounds'}
-            onClick={() => { const next = !soundOn; soundEnabled = next; setSoundOn(next); if (next) playSfx('add') }}
-            active={soundOn}
-            className="hover:[&_svg]:scale-[1.15] active:[&_svg]:scale-90">
-            <VolumeIcon on={soundOn} size={18} />
-          </IconButton>
+          {/* the sound button: click to mute; hover it (or focus it, or tap it) and a volume slider drops down */}
+          <div className="group relative">
+            <IconButton
+              title={soundOn ? 'Sound on — click to mute sounds' : 'Sound off — click to enable sounds'}
+              onClick={() => { const next = !soundOn || volume === 0; soundEnabled = next; setSoundOn(next); if (next && volume === 0) setVolume(0.5); if (next) playSfx('add') }}
+              active={soundOn && volume > 0}
+              className="hover:[&_svg]:scale-[1.15] active:[&_svg]:scale-90">
+              <VolumeIcon on={soundOn && volume > 0} size={18} />
+            </IconButton>
+            <div className="pointer-events-none absolute left-1/2 top-full z-50 -translate-x-1/2 pt-3 opacity-0 transition-opacity duration-200 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+              <div className="glass flex w-48 items-center gap-2.5 rounded-2xl px-3.5 py-3 shadow-soft">
+                <Volume2 size={15} className="shrink-0 text-slate-500 dark:text-slate-300" />
+                <input type="range" min="0" max="100" value={Math.round(vShown * 100)} aria-label="Volume"
+                  onChange={(e) => { const v = +e.target.value / 100; setVolume(v); if (v > 0 && !soundOn) { soundEnabled = true; setSoundOn(true) } }}
+                  onPointerUp={() => playSfx('add')}
+                  style={{ '--p': `${Math.round(vShown * 100)}%` }} className="ad-range w-full" />
+                <span className="w-9 shrink-0 text-right text-[11px] font-bold tabular-nums text-slate-500 dark:text-slate-300">{Math.round(vShown * 100)}%</span>
+              </div>
+            </div>
+          </div>
           <span className="mx-1 h-4 w-px bg-black/[0.07] dark:bg-white/[0.08]" />
           <div className="relative">
             <IconButton title="Export tasks" onClick={() => setExportOpen((v) => !v)} active={exportOpen}
@@ -3665,6 +3695,18 @@ function SettingsSection({ icon: Icon, title, delay = 0, children }) {
     </section>
   )
 }
+// Climate: a ready-made scene sets the season and the weather together (they are still stored as todo.season and todo.weather)
+const CLIMATES = [
+  { id: 'auto', label: 'Auto: calendar and changing weather', season: 'auto', weather: 'random' },
+  { id: 'clear', label: 'Clear skies', season: 'auto', weather: 'clear' },
+  { id: 'spring-shower', label: 'Spring shower', season: 'spring', weather: 'rain' },
+  { id: 'summer-clear', label: 'Summer, clear', season: 'summer', weather: 'clear' },
+  { id: 'autumn-leaves', label: 'Autumn leaves', season: 'autumn', weather: 'clear' },
+  { id: 'autumn-rain', label: 'Autumn rain', season: 'autumn', weather: 'rain' },
+  { id: 'winter-snow', label: 'Winter snowfall', season: 'winter', weather: 'snow' },
+  { id: 'winter-clear', label: 'Winter, clear', season: 'winter', weather: 'clear' },
+  { id: 'misty', label: 'Misty morning', season: 'auto', weather: 'fog' },
+]
 const ACCENTS = [['teal', 'Teal', '#14b8a6'], ['blue', 'Blue', '#3b82f6'], ['violet', 'Violet', '#8b5cf6'], ['pink', 'Pink', '#ec4899'], ['green', 'Green', '#10b981']]
 const SETTINGS_TABS = [
   { id: 'look', label: 'Look', Icon: Palette },
@@ -3840,15 +3882,15 @@ function SettingsPanel({ onClose, soundOn, setSoundOn, volume, setVolume, hpAlar
             </div>
             <div className={ROW}>
               <div>
-                <div className="font-semibold text-slate-700 dark:text-slate-200">Weather</div>
-                <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Random changes every 20 minutes</div>
+                <div className="font-semibold text-slate-700 dark:text-slate-200">Climate</div>
+                <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Season and weather together</div>
               </div>
-              <div role="radiogroup" aria-label="Weather" className="flex flex-wrap justify-end gap-1 rounded-xl border border-slate-200 p-1 dark:border-slate-700">
-                {[['clear', 'Clear'], ['rain', 'Rain'], ['snow', 'Snow'], ['fog', 'Fog'], ['random', 'Random']].map(([v, l]) => (
-                  <button key={v} type="button" role="radio" aria-checked={weather === v} onClick={() => setWeather(v)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${weather === v ? 'bg-gradient-to-r from-teal-500 to-sky-500 text-white shadow-sm' : 'text-slate-500 hover:bg-black/5 dark:hover:bg-white/10'}`}>{l}</button>
-                ))}
-              </div>
+              <Select value={CLIMATES.find((cl) => cl.season === season && cl.weather === weather)?.id ?? 'custom'} label="Climate"
+                onChange={(e) => { const cl = CLIMATES.find((x) => x.id === e.target.value); if (cl) { setSeason(cl.season); setWeather(cl.weather) } }}
+                className="min-w-[12rem] rounded-xl border border-slate-200 bg-white/60 py-1.5 pl-3 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-200">
+                {CLIMATES.map((cl) => <option key={cl.id} value={cl.id}>{cl.label}</option>)}
+                {!CLIMATES.some((cl) => cl.season === season && cl.weather === weather) && <option value="custom" disabled>Custom</option>}
+              </Select>
             </div>
             <div className={ROW}>
               <div>
@@ -3859,18 +3901,6 @@ function SettingsPanel({ onClose, soundOn, setSoundOn, volume, setVolume, hpAlar
                 {[['calm', 'Calm'], ['breeze', 'Breeze'], ['windy', 'Windy']].map(([v, l]) => (
                   <button key={v} type="button" role="radio" aria-checked={wind === v} onClick={() => setWind(v)}
                     className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${wind === v ? 'bg-gradient-to-r from-teal-500 to-sky-500 text-white shadow-sm' : 'text-slate-500 hover:bg-black/5 dark:hover:bg-white/10'}`}>{l}</button>
-                ))}
-              </div>
-            </div>
-            <div className={ROW}>
-              <div>
-                <div className="font-semibold text-slate-700 dark:text-slate-200">Season</div>
-                <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Leaves, blossom, fireflies or snow on the roofs</div>
-              </div>
-              <div role="radiogroup" aria-label="Season" className="flex flex-wrap justify-end gap-1 rounded-xl border border-slate-200 p-1 dark:border-slate-700">
-                {[['auto', 'Auto'], ['spring', 'Spring'], ['summer', 'Summer'], ['autumn', 'Autumn'], ['winter', 'Winter'], ['off', 'Off']].map(([v, l]) => (
-                  <button key={v} type="button" role="radio" aria-checked={season === v} onClick={() => setSeason(v)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${season === v ? 'bg-gradient-to-r from-teal-500 to-sky-500 text-white shadow-sm' : 'text-slate-500 hover:bg-black/5 dark:hover:bg-white/10'}`}>{l}</button>
                 ))}
               </div>
             </div>
