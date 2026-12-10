@@ -55,8 +55,10 @@ export const canonical = (p) => JSON.stringify({
  * The engine. `getLocal()` returns {tasks, archive, purged}; `applyRemote(remote)` merges a remote copy into the app and returns the merged
  * {tasks, archive, purged}; `onStatus({status, at, error})` reports 'syncing' | 'ok' | 'error'. Call `changed()` after local edits.
  */
-export function createSyncEngine({ url, code, getLocal, applyRemote, onStatus, fetchFn = (...a) => fetch(...a), pollMs = 30000, debounceMs = 1500 }) {
+export function createSyncEngine({ url, code, getLocal, applyRemote, onStatus, fetchFn = (...a) => fetch(...a), WS = typeof WebSocket !== 'undefined' ? WebSocket : null, pollMs = 60000, debounceMs = 700 }) {
   let keys = null, rev = 0, last = '', stopped = false, running = false, again = false, timer = null, poll = null
+  let sock = null, beat = null, retry = null, wait = 1000, keysP = null
+  const getKeys = () => (keysP ??= deriveKeys(code).then((k) => (keys = k)))  // derived once, even when the read and the live connection start together
   const call = async (method, body) => {
     const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 15000)
     try {
@@ -71,7 +73,7 @@ export function createSyncEngine({ url, code, getLocal, applyRemote, onStatus, f
     running = true
     try {
       onStatus({ status: 'syncing' })
-      keys ??= await deriveKeys(code)
+      await getKeys()
       for (let attempt = 0; attempt < 4; attempt++) {
         let { status, body } = await call('GET')
         if (status !== 200) throw new Error('The sync server said no (' + status + ').')
@@ -95,10 +97,30 @@ export function createSyncEngine({ url, code, getLocal, applyRemote, onStatus, f
       if (again && !stopped) { again = false; run() }
     }
   }
-  const onFocus = () => run()
+  // The live connection: the server says { rev } whenever any device saves, and then we read at once. If it drops (sleep, no network),
+  // it is opened again with growing pauses; meanwhile the slow poll and the window-focus read keep things in step.
+  async function connect() {
+    if (stopped || !WS || sock) return
+    try {
+      await getKeys()
+      if (stopped || sock) return
+      const s = new WS(`${url.replace(/\/$/, '').replace(/^http/, 'ws')}/v1/${keys.room}/ws`)
+      sock = s
+      s.onopen = () => { wait = 1000; run(); beat = setInterval(() => { try { s.send('ping') } catch { /* closing */ } }, 25000) }
+      s.onmessage = (e) => { try { const m = JSON.parse(e.data); if (m && typeof m.rev === 'number' && m.rev !== rev) run() } catch { /* a pong, or rubbish: ignore */ } }
+      const gone = () => {
+        if (sock !== s) return
+        sock = null; clearInterval(beat)
+        if (!stopped) { retry = setTimeout(connect, wait); wait = Math.min(wait * 2, 30000) }
+      }
+      s.onclose = gone; s.onerror = gone
+    } catch { sock = null; if (!stopped) { retry = setTimeout(connect, wait); wait = Math.min(wait * 2, 30000) } }
+  }
+  const onFocus = () => { run(); connect() }
   return {
     start() {
       run()
+      connect()
       poll = setInterval(run, pollMs)
       if (typeof window !== 'undefined') { window.addEventListener('focus', onFocus); window.addEventListener('online', onFocus) }
     },
@@ -109,7 +131,9 @@ export function createSyncEngine({ url, code, getLocal, applyRemote, onStatus, f
     },
     now: run,
     stop() {
-      stopped = true; clearTimeout(timer); clearInterval(poll)
+      stopped = true; clearTimeout(timer); clearInterval(poll); clearTimeout(retry); clearInterval(beat)
+      try { sock?.close() } catch { /* already closed */ }
+      sock = null
       if (typeof window !== 'undefined') { window.removeEventListener('focus', onFocus); window.removeEventListener('online', onFocus) }
     },
   }

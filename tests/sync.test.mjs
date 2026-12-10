@@ -6,11 +6,24 @@ const S = await import('../.test-build/sync.mjs')
 const { mergeTasks, mergeArchive, tombstones } = await import('../.test-build/TodoApp.mjs')
 
 // the server: one Room object per room name, with an in-memory "storage"
-const rooms = new Map()
+const rooms = new Map(), sockets = new Map()  // sockets: room name -> the live connections the fake server holds
 const env = { ROOMS: { idFromName: (n) => n, get: (id) => {
-  if (!rooms.has(id)) { const m = new Map(); rooms.set(id, new Room({ storage: { get: async (k) => m.get(k), put: async (o) => { for (const [k, v] of Object.entries(o)) m.set(k, v) } } })) }
+  if (!rooms.has(id)) { const m = new Map(); rooms.set(id, new Room({ getWebSockets: () => [...(sockets.get(id) || [])], storage: { get: async (k) => m.get(k), put: async (o) => { for (const [k, v] of Object.entries(o)) m.set(k, v) } } })) }
   return rooms.get(id)
 } } }
+// a stand-in for the browser's WebSocket that connects to the fake server above
+class FakeWS {
+  constructor(url) {
+    this.url = url; const room = url.match(/\/v1\/([a-f0-9]{32})\/ws$/)[1]
+    this.sent = []; this.closed = false
+    this.server = { send: (m) => queueMicrotask(() => this.onmessage?.({ data: m })) }  // what the server pushes
+    if (!sockets.has(room)) sockets.set(room, new Set())
+    sockets.get(room).add(this.server); this.room = room
+    queueMicrotask(() => this.onopen?.())
+  }
+  send(m) { this.sent.push(m) }
+  close() { this.closed = true; sockets.get(this.room)?.delete(this.server); this.onclose?.() }
+}
 let down = false, calls = 0
 const fetchFn = async (url, init = {}) => {
   calls++
@@ -19,9 +32,9 @@ const fetchFn = async (url, init = {}) => {
 }
 
 const task = (id, text, updatedAt = 1) => ({ id, text, done: false, updatedAt })
-function device(code) {
+function device(code, opts = {}) {
   const d = { tasks: [], archive: [], purged: [], status: null }
-  d.engine = S.createSyncEngine({ url: 'https://x.test', code, fetchFn, pollMs: 1e9, debounceMs: 5,
+  d.engine = S.createSyncEngine({ url: 'https://x.test', code, fetchFn, WS: opts.WS ?? null, pollMs: 1e9, debounceMs: 5,
     getLocal: () => ({ tasks: d.tasks, archive: d.archive, purged: d.purged }),
     applyRemote: (r) => {
       d.purged = [...new Set([...d.purged, ...(r.purged || [])])]
@@ -104,4 +117,33 @@ test('the server refuses a stale save and rubbish', async () => {
   assert.equal((await fetchFn(u, { method: 'PUT', body: JSON.stringify({ rev: 0, data: 'y' }) })).status, 409)
   assert.equal((await fetchFn(u, { method: 'PUT', body: 'not json' })).status, 400)
   assert.equal((await fetchFn('https://x.test/v1/short')).status, 200)  // not a room: just the "hello" page
+})
+
+const until = async (f, ms = 20000) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 20)) } }
+
+test('live connection: a save on one device reaches the other at once, without waiting for a poll', async () => {
+  const code = S.newCode(), pc = device(code, { WS: FakeWS }), phone = device(code, { WS: FakeWS })
+  try {
+    const room = (await S.deriveKeys(code)).room
+    pc.engine.start(); phone.engine.start()
+    await until(() => sockets.get(room)?.size === 2)  // both are connected
+    await until(() => pc.status?.status === 'ok' && phone.status?.status === 'ok')
+    pc.tasks = [task('1', 'instant', 5)]; pc.engine.changed()
+    await until(() => phone.tasks.length === 1, 3000)  // a few milliseconds' debounce, save, push, read: far less than any poll
+    assert.deepEqual(phone.tasks.map((t) => t.text), ['instant'])
+  } finally { pc.engine.stop(); phone.engine.stop() }
+  assert.equal(sockets.get((await S.deriveKeys(code)).room).size, 0)  // stopping closes the connection
+})
+
+test('the server only upgrades a real websocket request, and rubbish on the live connection is ignored', async () => {
+  const code = S.newCode(), d = device(code, { WS: FakeWS })
+  const r = await worker.fetch(new Request(`https://x.test/v1/${'c'.repeat(32)}/ws`), env)
+  assert.equal(r.status, 426)
+  try {
+    const room = (await S.deriveKeys(code)).room
+    d.engine.start(); await until(() => sockets.get(room)?.size === 1)
+    const ws = [...sockets.get(room)][0]
+    ws.send('pong'); ws.send('{"rev":"x"}'); ws.send('{bad')  // must not throw or loop
+    await new Promise((r) => setTimeout(r, 100)); assert.notEqual(d.status?.status, 'error')
+  } finally { d.engine.stop() }
 })

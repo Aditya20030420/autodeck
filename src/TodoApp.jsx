@@ -3822,7 +3822,7 @@ function SyncSection({ code, setCode, state, onNow }) {
           <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">Or type this code in on the other device (Settings → Sync). Keep it private: anyone with it can read and change your tasks. Your tasks are scrambled with it before they leave this device, so the server can't read them. If you lose the code, you can't recover synced data from the server.</div>
         </div>
         <div className={ROW}>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Syncs by itself after every change and every 30 seconds.</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">Syncs instantly: a change on one device shows up on the others within a second or so. Also checks once a minute as a backup.</div>
           <button type="button" onClick={onNow} className={`${btn} bg-slate-500/10 text-slate-600 hover:bg-slate-500/20 dark:text-slate-300`}>Sync now</button>
         </div>
         <div className={ROW}>
