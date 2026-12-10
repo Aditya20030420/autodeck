@@ -11,3 +11,6 @@ skills-lock.json
 *.keystore
 *.jks
 .test-build
+
+# Cloudflare deploy cache
+.wrangler

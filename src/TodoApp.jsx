@@ -19,6 +19,8 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import AutoDeckIcon from './AutoDeckIcon.tsx'
 import Skyline, { AURORA_THEMES } from './Skyline.jsx'
+import { SYNC_URL, newCode, cleanCode, createSyncEngine } from './sync.js'
+import { QrShow, QrScan } from './QrCode.jsx'
 // jspdf is lazy-loaded inside exportPDF so its weight isn't in the initial bundle.
 // (Excel export uses dependency-free CSV — see exportCSV.)
 
@@ -807,6 +809,36 @@ export default function TodoApp() {
   tasksRef.current = tasks
   syncRef.current.tasks = tasks
   syncRef.current.archive = archive
+  // Sync between devices with a pairing code (see sync.js): the other device's copy is merged with the same rules as two windows of one app.
+  const [syncCode, setSyncCode] = useLocalStorage('todo.syncCode', '')
+  const [syncState, setSyncState] = useState({ status: 'off' })
+  const syncEng = useRef(null)
+  useEffect(() => {
+    if (!syncCode || !SYNC_URL) { syncEng.current = null; setSyncState({ status: 'off' }); return }
+    const eng = createSyncEngine({
+      url: SYNC_URL, code: syncCode,
+      getLocal: () => ({ tasks: syncRef.current.tasks, archive: syncRef.current.archive, purged: storedList('todo.purged') }),
+      applyRemote: (r) => {
+        const purged = new Set([...storedList('todo.purged'), ...(Array.isArray(r.purged) ? r.purged.filter((x) => typeof x === 'string') : [])])
+        safe.set('todo.purged', JSON.stringify([...purged].slice(-3000)))
+        const rt = reviveTasks(r.tasks), ra = reviveArchive(r.archive)
+        const myTasks = syncRef.current.tasks, myArch = syncRef.current.archive
+        const drop = (l) => (l.some((a) => purged.has(a.id)) ? l.filter((a) => !purged.has(a.id)) : l)
+        const arch = drop(mergeArchive(myArch, ra, myTasks, purged))
+        const tomb = tombstones(myArch, ra)
+        const tks = mergeTasks(myTasks, rt, tomb)
+        if (arch !== myArch) setArchive((prev) => drop(mergeArchive(prev, ra, syncRef.current.tasks, purged)))
+        if (tks !== myTasks) setTasksRaw((prev) => mergeTasks(prev, rt, tombstones(syncRef.current.archive, ra)))
+        syncRef.current.tasks = tks; syncRef.current.archive = arch  // what the engine sends next, before React has re-rendered
+        return { tasks: tks, archive: arch, purged: [...purged] }
+      },
+      onStatus: (st) => setSyncState((o) => ({ ...o, ...st })),
+    })
+    syncEng.current = eng
+    eng.start()
+    return () => { eng.stop(); if (syncEng.current === eng) syncEng.current = null }
+  }, [syncCode]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { syncEng.current?.changed() }, [tasks, archive])
   const items = useMemo(() => reminderItems(tasks), [tasks])  // every reminder: the tasks' own and their subtasks'
   // The daily rollover: unfinished tasks move on. Completed tasks are never archived, moved, reset or copied by it.
   // (Applied to the LATEST state, never to an older snapshot: an update that arrived from another window meanwhile must not be replaced
@@ -1382,7 +1414,7 @@ export default function TodoApp() {
             </IconButton>
             <div className="pointer-events-none absolute left-1/2 top-full z-50 -translate-x-1/2 pt-3 opacity-0 transition-opacity duration-200 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
               <div className="glass flex w-48 items-center gap-2.5 rounded-2xl px-3.5 py-3 shadow-soft">
-                <Volume2 size={15} className="shrink-0 text-slate-500 dark:text-slate-300" />
+                <span className="shrink-0 text-slate-500 dark:text-slate-300"><VolumeIcon on={vShown > 0} size={15} /></span>
                 <input type="range" min="0" max="100" value={Math.round(vShown * 100)} aria-label="Volume"
                   onChange={(e) => { const v = +e.target.value / 100; setVolume(v); if (v > 0 && !soundOn) { soundEnabled = true; setSoundOn(true) } }}
                   onPointerUp={() => playSfx('add')}
@@ -1456,7 +1488,8 @@ export default function TodoApp() {
             hpAlarm={hpAlarm} setHpAlarm={setHpAlarm}
             remDefaults={remDefaults} setRemDefaults={setRemDefaults}
             categories={categories} setCategories={setCategories} tasks={tasks} dark={dark} setDark={setDark} backdrop={backdrop} setBackdrop={setBackdrop} accent={accent} setAccent={setAccent} textSize={textSize} setTextSize={setTextSize} tod={tod} setTod={setTod} weather={weather} setWeather={setWeather} aurora={aurora} setAurora={setAurora} wind={wind} setWind={setWind} season={season} setSeason={setSeason}
-            notify={notify} muted={muted} onRequestNotify={requestNotify} />
+            notify={notify} muted={muted} onRequestNotify={requestNotify}
+            syncCode={syncCode} setSyncCode={setSyncCode} syncState={syncState} onSyncNow={() => syncEng.current?.now()} />
         )}
 
         {/* Always-visible reminder banner — sticks to the top until every due task
@@ -3713,6 +3746,7 @@ const SETTINGS_TABS = [
   { id: 'alerts', label: 'Alerts', Icon: Bell },
   { id: 'sound', label: 'Sound', Icon: Volume2 },
   { id: 'categories', label: 'Categories', Icon: Tag },
+  { id: 'sync', label: 'Sync', Icon: RotateCw },
   { id: 'shortcuts', label: 'Shortcuts', Icon: Keyboard },
 ]
 /* Desktop (Windows) app: the window's title bar is drawn here so it matches the theme. Windows keeps its own buttons on the right. */
@@ -3732,7 +3766,80 @@ function TitleBar({ dark }) {
 
 const ROW = 'flex items-center justify-between gap-3 px-4 py-3'
 
-function SettingsPanel({ onClose, soundOn, setSoundOn, volume, setVolume, hpAlarm, setHpAlarm, remDefaults, setRemDefaults, categories, setCategories, tasks, dark, setDark, backdrop, setBackdrop, accent, setAccent, textSize, setTextSize, tod, setTod, weather, setWeather, aurora, setAurora, wind, setWind, season, setSeason, notify, muted, onRequestNotify }) {
+/* Settings → Sync: turn sync on (a new code) or join another device (its code); the tasks follow on every device that has the code. */
+function SyncSection({ code, setCode, state, onNow }) {
+  const [typed, setTyped] = useState('')
+  const [bad, setBad] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [confirmOff, setConfirmOff] = useState(false)
+  const [scanning, setScanning] = useState(false)
+  const btn = 'rounded-full px-3.5 py-1.5 text-xs font-semibold transition active:scale-95'
+  const join = () => { const c = cleanCode(typed); if (!c) { setBad(true); return } setBad(false); setTyped(''); setCode(c) }
+  const copy = () => { navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) }).catch(() => {}) }
+  const label = !SYNC_URL ? 'Sync server not set up' : state.status === 'syncing' ? 'Syncing…' : state.status === 'ok' ? `Synced ${new Date(state.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : state.status === 'error' ? state.error : 'Waiting…'
+  const tone = state.status === 'ok' ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300' : state.status === 'error' ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300' : 'bg-slate-500/10 text-slate-500'
+  return (
+    <SettingsSection icon={RotateCw} title="Sync between devices">
+      {!SYNC_URL && (
+        <div className={ROW}><div className="text-xs text-slate-500 dark:text-slate-400">Sync isn't switched on in this build yet: the sync server hasn't been set up.</div></div>
+      )}
+      {SYNC_URL && !code && (<>
+        <div className={ROW}>
+          <div>
+            <div className="font-semibold text-slate-700 dark:text-slate-200">Start syncing</div>
+            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Makes a code. Type it into AutoDeck on your other device to keep both the same. No account needed.</div>
+          </div>
+          <button type="button" onClick={() => setCode(newCode())} className={`${btn} bg-teal-500/15 text-teal-700 hover:bg-teal-500/25 dark:text-teal-300`}>Make a code</button>
+        </div>
+        <div className="px-4 py-3">
+          <div className="font-semibold text-slate-700 dark:text-slate-200">Already have a code?</div>
+          <div className="mt-2 flex gap-2">
+            <input value={typed} onChange={(e) => { setTyped(e.target.value); setBad(false) }} onKeyDown={(e) => e.key === 'Enter' && join()}
+              placeholder="XXXXX-XXXXX-XXXXX-XXXXX" aria-label="Sync code" spellCheck={false} autoCapitalize="characters"
+              className={`min-w-0 flex-1 rounded-lg border bg-slate-50 px-2.5 py-1.5 font-mono text-sm uppercase tracking-wide outline-none focus:border-teal-500 dark:bg-slate-950/50 ${bad ? 'border-rose-400' : 'border-slate-200 dark:border-slate-800'}`} />
+            <button type="button" onClick={join} className={`${btn} bg-teal-500/15 text-teal-700 hover:bg-teal-500/25 dark:text-teal-300`}>Join</button>
+          </div>
+          {!scanning && (
+            <button type="button" onClick={() => setScanning(true)} className={`${btn} mt-2 w-full bg-slate-500/10 text-slate-600 hover:bg-slate-500/20 dark:text-slate-300`}>Scan QR code with the camera</button>
+          )}
+          {scanning && <QrScan onClose={() => setScanning(false)} onCode={(c) => { setScanning(false); setCode(c) }} />}
+          {bad && <div className="mt-1.5 text-xs text-rose-500">That isn't a full code: it has 20 letters and numbers.</div>}
+          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">Joining merges your tasks with the other device's. Nothing is deleted.</div>
+        </div>
+      </>)}
+      {SYNC_URL && code && (<>
+        <div className="px-4 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="font-semibold text-slate-700 dark:text-slate-200">Your sync code</div>
+            <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}>{label}</span>
+          </div>
+          <div className="mt-3 flex justify-center"><QrShow text={code} /></div>
+          <div className="mt-1.5 text-center text-xs text-slate-500 dark:text-slate-400">On your other device, choose Scan QR code and point its camera here.</div>
+          <div className="mt-3 flex items-center gap-2">
+            <code className="min-w-0 flex-1 select-all rounded-lg bg-slate-500/10 px-3 py-2 text-center font-mono text-sm font-bold tracking-wider text-slate-700 dark:text-slate-100">{code}</code>
+            <button type="button" onClick={copy} className={`${btn} bg-teal-500/15 text-teal-700 hover:bg-teal-500/25 dark:text-teal-300`}>{copied ? 'Copied' : 'Copy'}</button>
+          </div>
+          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">Or type this code in on the other device (Settings → Sync). Keep it private: anyone with it can read and change your tasks. Your tasks are scrambled with it before they leave this device, so the server can't read them. If you lose the code, you can't recover synced data from the server.</div>
+        </div>
+        <div className={ROW}>
+          <div className="text-xs text-slate-500 dark:text-slate-400">Syncs by itself after every change and every 30 seconds.</div>
+          <button type="button" onClick={onNow} className={`${btn} bg-slate-500/10 text-slate-600 hover:bg-slate-500/20 dark:text-slate-300`}>Sync now</button>
+        </div>
+        <div className={ROW}>
+          <div>
+            <div className="font-semibold text-slate-700 dark:text-slate-200">Stop syncing</div>
+            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Your tasks stay on this device. The other device keeps its own copy.</div>
+          </div>
+          {confirmOff
+            ? <button type="button" onClick={() => { setCode(''); setConfirmOff(false) }} className={`${btn} bg-rose-500/15 text-rose-600 hover:bg-rose-500/25 dark:text-rose-300`}>Yes, stop</button>
+            : <button type="button" onClick={() => setConfirmOff(true)} className={`${btn} bg-slate-500/10 text-slate-600 hover:bg-slate-500/20 dark:text-slate-300`}>Stop</button>}
+        </div>
+      </>)}
+    </SettingsSection>
+  )
+}
+
+function SettingsPanel({ onClose, soundOn, setSoundOn, volume, setVolume, hpAlarm, setHpAlarm, remDefaults, setRemDefaults, categories, setCategories, tasks, dark, setDark, backdrop, setBackdrop, accent, setAccent, textSize, setTextSize, tod, setTod, weather, setWeather, aurora, setAurora, wind, setWind, season, setSeason, notify, muted, onRequestNotify, syncCode, setSyncCode, syncState, onSyncNow }) {
   const [tab, setTab] = useState('look')
   const navEl = useRef(null)
   const [pill, setPill] = useState(null)  // {x, y, w, h} of the active tab; null until measured (so the first paint doesn't animate)
@@ -3956,6 +4063,9 @@ function SettingsPanel({ onClose, soundOn, setSoundOn, volume, setVolume, hpAlar
               </div>
             )}
           </SettingsSection>}
+
+          {/* Sync between devices */}
+          {tab === 'sync' && <SyncSection code={syncCode} setCode={setSyncCode} state={syncState} onNow={onSyncNow} />}
 
           {/* Sound */}
           {tab === 'sound' && <SettingsSection icon={Volume2} title="Sound">

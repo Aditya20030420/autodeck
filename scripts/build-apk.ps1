@@ -1,10 +1,10 @@
 ﻿# Builds the signed AutoDeck APK on this PC, with Android Studio's Java and the SDK installed on E:.
 # Run: npm run android:apk      (about 1-7 minutes; the first run downloads Gradle's files)
-# Output: C:\Users\HP\Downloads\AutoDeck Android\AutoDeck-<version>.apk
+# Output: release/AutoDeck-<version>.apk (next to the Windows installer)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $sign = "C:\Users\HP\Documents\AutoDeck-Android-Signing"   # the signing key; keep it safe, every APK must use it
-$out = "C:\Users\HP\Downloads\AutoDeck Android"
+$out = "$root\release"
 
 $ver = (Get-Content "$root\package.json" -Raw | ConvertFrom-Json).version
 $a, $b, $c = $ver.Split('.') | ForEach-Object { [int]$_ }

@@ -44,4 +44,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Reminders fire at their exact time even with the app closed (granted at install from Android 13) -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- Scanning a sync QR code to join another device (asked only when you tap Scan) -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 </manifest>

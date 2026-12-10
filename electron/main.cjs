@@ -112,9 +112,10 @@ app.whenReady().then(() => {
   // ("electron.app.AutoDeck"), and a different id makes the running app a second taskbar button.
   loadPrefs()
   applyAutostart()
-  // The page may ask for notifications (reminders) and nothing else: no camera, microphone, location, USB and so on.
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'notifications'))
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'notifications')
+  // The page may ask for notifications (reminders) and the CAMERA only (to scan a sync QR code): never the microphone, location, USB and so on.
+  const videoOnly = (d) => Array.isArray(d?.mediaTypes) && d.mediaTypes.length > 0 && d.mediaTypes.every((t) => t === 'video')
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb, details) => cb(permission === 'notifications' || (permission === 'media' && videoOnly(details))))
+  session.defaultSession.setPermissionCheckHandler((_wc, permission, _origin, details) => permission === 'notifications' || (permission === 'media' && details?.mediaType === 'video'))
   app.on('web-contents-created', (_e, contents) => { contents.on('will-attach-webview', (ev) => ev.preventDefault()) })
   ipcMain.handle('update:get', (e) => (ownPage(e) ? update : null))
   ipcMain.handle('bg:get', (e) => (ownPage(e) ? prefs.background : null))

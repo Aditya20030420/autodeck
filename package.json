@@ -1,7 +1,7 @@
 {
   "name": "today-todo",
   "private": true,
-  "version": "1.0.79",
+  "version": "1.0.80",
   "type": "module",
   "description": "AutoDeck — a glassmorphic daily to-do app.",
   "author": "Aditya Ganjoo",
@@ -59,7 +59,9 @@
     "electron-updater": "^6.8.11",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.8",
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.469.0",
+    "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
