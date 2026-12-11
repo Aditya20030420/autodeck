@@ -11,5 +11,5 @@ await build({ ...common, entryPoints: ['src/TodoApp.jsx'], outfile: '.test-build
 await build({ ...common, entryPoints: ['src/sync.js'], outfile: '.test-build/sync.mjs' })
 await build({ ...common, entryPoints: ['src/QrCode.jsx'], outfile: '.test-build/QrCode.mjs' })
 await build({ ...common, entryPoints: ['src/androidReminders.js'], outfile: '.test-build/androidReminders.mjs' })
-const r = spawnSync(process.execPath, ['--test', 'tests/logic.test.mjs', 'tests/rollover.test.mjs', 'tests/lifecycle.test.mjs', 'tests/sync.test.mjs', 'tests/qr.test.mjs', 'tests/csp.test.mjs'], { stdio: 'inherit' })
+const r = spawnSync(process.execPath, ['--test', 'tests/logic.test.mjs', 'tests/rollover.test.mjs', 'tests/lifecycle.test.mjs', 'tests/sync.test.mjs', 'tests/merge.test.mjs', 'tests/qr.test.mjs', 'tests/csp.test.mjs'], { stdio: 'inherit' })
 process.exit(r.status ?? 1)

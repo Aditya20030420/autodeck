@@ -144,6 +144,10 @@ function sanitizeImported(list) {
       ...(typeof x.series === 'string' && x.series ? { series: clip(x.series, 64) } : {}),
       ...(x.spawned ? { spawned: true } : {}),
       ...(Number.isFinite(x.updatedAt) ? { updatedAt: x.updatedAt } : {}),
+      // per-field change times (see stampChanged): `base` is the time of every field not listed in `fu`
+      ...(Number.isFinite(x.base) ? { base: x.base } : {}),
+      ...(x.fu && typeof x.fu === 'object' && !Array.isArray(x.fu)
+        ? { fu: Object.fromEntries(Object.entries(x.fu).filter(([k, v]) => k.length < 32 && Number.isFinite(v)).slice(0, 30)) } : {}),
     }
   })
 }
@@ -235,13 +239,57 @@ function revivedTask(a, order) {
   if (task.done) return { ...task, pinned: false, order }
   return { ...task, ...withFreshAlarms(task), day: todayStr(), done: false, pinned: false, order }
 }
-/** Mark the objects that changed since `prev` with the time of the change, so two windows can tell which version is newer. */
+/* A clock that never goes backwards, and never behind anything seen from another device: a device whose own clock is slow still
+   stamps its next change AFTER the changes it has already received, so "later" means later even when the clocks disagree. A stamp
+   far in the future (a badly wrong clock) is not followed, so one bad device cannot freeze the others. */
+let clockFloor = 0
+function nowStamp() { const t = Math.max(Date.now(), clockFloor + 1); clockFloor = t; return t }
+function seeStamps(list) {
+  const cap = Date.now() + 30 * 864e5
+  for (const x of list || []) {
+    if (!x || typeof x !== 'object') continue
+    for (const v of [x.updatedAt, x.archivedAt, ...(x.fu ? Object.values(x.fu) : [])]) if (Number.isFinite(v) && v <= cap && v > clockFloor) clockFloor = v
+  }
+}
+const META_KEYS = new Set(['updatedAt', 'fu', 'base'])
+const stable = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((q) => [q, x[q]])) : x))
+/** Mark the objects that changed since `prev` with the time of the change, so two windows can tell which version is newer.
+    Each changed FIELD also gets its own time (`fu`), so two devices changing different fields of one task both keep their change. */
 function stampChanged(prev, next, now) {
   if (next === prev) return prev
   const old = new Map(prev.map((x) => [x.id, x]))
   const same = next.length === prev.length && next.every((x, i) => x === prev[i])
   if (same) return prev
-  return next.map((x) => (old.get(x.id) === x ? x : { ...x, updatedAt: now }))
+  return next.map((x) => {
+    const o = old.get(x.id)
+    if (o === x) return x
+    if (!o) return { ...x, updatedAt: now }
+    const fu = { ...(x.fu || {}) }
+    for (const k of new Set([...Object.keys(o), ...Object.keys(x)])) if (!META_KEYS.has(k) && stable(o[k]) !== stable(x[k])) fu[k] = now
+    return { ...x, updatedAt: now, base: x.base ?? o.updatedAt ?? 0, fu }
+  })
+}
+/** Two versions of one task into one: per field, the later change wins (a tie is settled the same way on every device). Returns `m`
+    itself when `r` brings nothing, and `r` itself when it replaces everything. */
+function mergeTask(m, r) {
+  if (m === r) return m
+  const ts = (x, k) => x.fu?.[k] ?? x.base ?? x.updatedAt ?? 0
+  const baseOf = (x) => x.base ?? x.updatedAt ?? 0
+  const base = Math.max(baseOf(m), baseOf(r))
+  const out = {}, fu = {}
+  for (const k of new Set([...Object.keys(m), ...Object.keys(r)])) {
+    if (META_KEYS.has(k)) continue
+    const tm = ts(m, k), tr = ts(r, k)
+    let src = m, t = Math.max(tm, tr)
+    if (tr > tm) src = r
+    else if (tr === tm && (!(k in m) || (k in r && stable(r[k]) > stable(m[k])))) src = r  // a tie: the same side wins on every device
+    if (k in src) out[k] = src[k]
+    if (t !== base) fu[k] = t
+  }
+  out.updatedAt = Math.max(m.updatedAt || 0, r.updatedAt || 0)
+  if (m.base != null || r.base != null || Object.keys(fu).length) { out.base = base; if (Object.keys(fu).length) out.fu = fu }
+  const o = stable(out)
+  return o === stable(m) ? m : o === stable(r) ? r : out
 }
 /** ids archived (deleted, replaced) and when: a task changed before that moment is gone, one changed after it (restored) is back. */
 function tombstones(...lists) {
@@ -252,6 +300,7 @@ function tombstones(...lists) {
 /** Combine this window's tasks with what is stored (another window's save): per task the newer change wins, tasks only one side
     has are kept unless they were archived since. Returns `mine` itself when `theirs` brings nothing. */
 function mergeTasks(mine, theirs, tomb) {
+  seeStamps(theirs)
   const idx = new Map(mine.map((x, i) => [x.id, i]))
   const out = mine.slice()
   let changed = false
@@ -260,7 +309,7 @@ function mergeTasks(mine, theirs, tomb) {
     if (i === undefined) {
       if ((tomb.get(r.id) || 0) >= (r.updatedAt || 0) && tomb.has(r.id)) continue  // archived after its last change
       idx.set(r.id, out.length); out.push(r); changed = true
-    } else if ((r.updatedAt || 0) > (out[i].updatedAt || 0)) { out[i] = r; changed = true }
+    } else { const mg = mergeTask(out[i], r); if (mg !== out[i]) { out[i] = mg; changed = true } }
   }
   const kept = out.filter((x) => !(tomb.has(x.id) && tomb.get(x.id) > (x.updatedAt || 0)))
   return changed || kept.length !== out.length ? kept : mine
@@ -268,6 +317,7 @@ function mergeTasks(mine, theirs, tomb) {
 /** Same idea for the Archive: union by id, the later archiving wins, and an entry whose task was restored since, or that was
     deleted for good (`purged` ids), is not brought back by another saved copy. */
 function mergeArchive(mine, theirs, live, purged = new Set()) {
+  seeStamps(theirs)
   const liveBy = new Map(live.map((x) => [x.id, x]))
   const restored = (a) => (liveBy.get(a.id)?.updatedAt || 0) > (a.archivedAt || 0)
   const idx = new Map(mine.map((a, i) => [a.id, i]))
@@ -675,7 +725,7 @@ export default function TodoApp() {
     (mine, theirs) => mergeTasks(mine, theirs, tombstones(syncRef.current.archive, storedList('todo.archive'))))
   const [archive, setArchive] = useLocalStorage('todo.archive', [], reviveArchive,
     (mine, theirs) => mergeArchive(mine, theirs, syncRef.current.tasks, new Set(storedList('todo.purged'))))
-  const setTasks = useCallback((u) => setTasksRaw((prev) => stampChanged(prev, typeof u === 'function' ? u(prev) : u, Date.now())), [setTasksRaw])
+  const setTasks = useCallback((u) => setTasksRaw((prev) => stampChanged(prev, typeof u === 'function' ? u(prev) : u, nowStamp())), [setTasksRaw])
   const [archiveKeep, setArchiveKeep] = useLocalStorage('todo.archiveKeep', 0)  // days to keep archived tasks; 0 = for ever
   const [dark, setDark] = useLocalStorage('todo.dark', () =>
     window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
@@ -801,7 +851,8 @@ export default function TodoApp() {
     if (!list.length) return
     setArchive((prev) => {
       const have = new Set(prev.map((x) => x.id))  // also makes a repeated call (React strict mode) harmless
-      const add = list.filter((x) => !have.has(x.id)).map((x) => ({ ...x, archivedAt: Date.now(), reason }))
+      const at = nowStamp()
+      const add = list.filter((x) => !have.has(x.id)).map((x) => ({ ...x, archivedAt: at, reason }))
       return add.length ? [...add, ...prev].slice(0, ARCHIVE_MAX) : prev
     })
   }, [setArchive])
@@ -843,7 +894,8 @@ export default function TodoApp() {
   // The daily rollover: unfinished tasks move on. Completed tasks are never archived, moved, reset or copied by it.
   // (Applied to the LATEST state, never to an older snapshot: an update that arrived from another window meanwhile must not be replaced
   // by stale copies and then stamped as newer than it.)
-  useEffect(() => { setTasks((prev) => normalizeForToday(prev)) }, [setTasks, today])
+  // It is NOT stamped as an edit: moving a task to today is the app's own housekeeping, so it must never beat a change someone really made on another device.
+  useEffect(() => { setTasksRaw((prev) => { const n = normalizeForToday(prev); return n.length === prev.length && n.every((x, i) => x === prev[i]) ? prev : n }) }, [setTasksRaw, today])
   // Optional automatic clean-up of old archive entries (Archive tab → "Keep for").
   useEffect(() => {
     if (!archiveKeep) return
@@ -4354,5 +4406,5 @@ function EmptyState({ icon: Icon, title, copy }) {
 // the app's pure logic, exported so the automated tests (npm test) can check it without a browser
 export {
   sanitizeImported, revivedTask, reminderItems, patchItems, normalizeForToday, parseQuickAdd, migrateReminder, nextAlertAt, nextOccurrence, reminderTrigger,
-  markDone, markUndone, rescheduleTask, activityStats, sortSubs, pendingCopy, completionDay, stampChanged, tombstones, mergeTasks, mergeArchive, withFreshAlarms,
+  markDone, markUndone, rescheduleTask, activityStats, sortSubs, pendingCopy, completionDay, stampChanged, nowStamp, seeStamps, mergeTask, reviveTasks, tombstones, mergeTasks, mergeArchive, withFreshAlarms,
 }
