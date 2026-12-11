@@ -58,7 +58,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "electron-updater": "^6.8.11",
     "jspdf": "^4.2.1",
-    "jspdf-autotable": "^5.0.8",
+    "jspdf-autotable": "^5.0.9",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.469.0",
     "qrcode": "^1.5.4",
