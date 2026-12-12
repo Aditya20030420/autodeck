@@ -51,13 +51,32 @@ export const canonical = (p) => JSON.stringify({
   purged: [...new Set(p.purged || [])].sort(),
 })
 
+/** The ids a copy holds (tasks and archive): what the server already has, so those tasks keep syncing both ways. */
+export const idsOf = (d) => new Set([...(d?.tasks || []), ...(d?.archive || [])].map((x) => x.id))
+
+/**
+ * Which tasks this device sends. `c` = { mode: 'all' | 'chosen' | 'cats', cats: [category names], ov: { id: true | false } }, a choice made on THIS device only.
+ * A task's own switch (ov) wins; else a task the server already has keeps syncing; else the mode decides (everything / nothing / its category).
+ */
+export function isShared(x, known, c) {
+  const o = c?.ov?.[x.id]
+  if (typeof o === 'boolean') return o
+  if (known?.has(x.id)) return true
+  return c?.mode === 'chosen' ? false : c?.mode === 'cats' ? (c.cats || []).includes(x.category) : true
+}
+/** `d` ({tasks, archive, purged}) with the tasks that stay on this device taken out. Returns `d` itself when everything is shared. */
+export function shareView(d, known, c) {
+  if (!c || (c.mode !== 'chosen' && c.mode !== 'cats' && !Object.values(c.ov || {}).includes(false))) return d
+  return { ...d, tasks: (d.tasks || []).filter((x) => isShared(x, known, c)), archive: (d.archive || []).filter((x) => isShared(x, known, c)) }
+}
+
 /**
  * The engine. `getLocal()` returns {tasks, archive, purged}; `applyRemote(remote)` merges a remote copy into the app and returns the merged
  * {tasks, archive, purged}; `onStatus({status, at, error})` reports 'syncing' | 'ok' | 'error'. Call `changed()` after local edits.
  */
-export function createSyncEngine({ url, code, getLocal, applyRemote, onStatus, fetchFn = (...a) => fetch(...a), WS = typeof WebSocket !== 'undefined' ? WebSocket : null, pollMs = 60000, debounceMs = 700 }) {
+export function createSyncEngine({ url, code, getLocal, applyRemote, onStatus, fetchFn = (...a) => fetch(...a), WS = typeof WebSocket !== 'undefined' ? WebSocket : null, view = (d) => d, pollMs = 60000, debounceMs = 700 }) {
   let keys = null, rev = 0, last = '', stopped = false, running = false, again = false, timer = null, poll = null
-  let sock = null, beat = null, retry = null, wait = 1000, keysP = null
+  let sock = null, beat = null, retry = null, wait = 1000, keysP = null, known = new Set()  // known: ids the server holds, so `view` can keep them syncing
   const getKeys = () => (keysP ??= deriveKeys(code).then((k) => (keys = k)))  // derived once, even when the read and the live connection start together
   const call = async (method, body) => {
     const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 15000)
@@ -80,11 +99,12 @@ export function createSyncEngine({ url, code, getLocal, applyRemote, onStatus, f
         rev = body.rev
         let remote = null
         if (body.data) { try { remote = await decryptJSON(keys.key, body.data) } catch { throw new Error('That sync data can\'t be read with this code.') } }
-        const merged = remote ? applyRemote(remote) : getLocal()
+        if (remote) known = idsOf(remote)
+        const merged = view(remote ? applyRemote(remote) : getLocal(), known)  // `view` leaves out the tasks this device keeps to itself
         const text = canonical(merged)
-        if (remote && text === canonical(remote)) { last = text; break }  // nothing to send: the server already has everything
+        if (remote && text === canonical(view(remote, known))) { last = text; break }  // nothing to send: the server already has everything
         const put = await call('PUT', { rev, data: await encryptJSON(keys.key, { v: 1, ...merged }) })
-        if (put.status === 200) { rev = put.body.rev; last = text; break }
+        if (put.status === 200) { rev = put.body.rev; last = text; known = idsOf(merged); break }
         if (put.status !== 409) throw new Error('Saving to the sync server failed (' + put.status + ').')
         // someone saved in between: read again, merge again, retry
         if (attempt === 3) throw new Error('Another device keeps changing the data; will retry.')
@@ -126,7 +146,7 @@ export function createSyncEngine({ url, code, getLocal, applyRemote, onStatus, f
     },
     changed() {  // a local edit: send soon (and only if it really differs from what the server has)
       if (stopped || !keys) return
-      if (canonical(getLocal()) === last) return
+      if (canonical(view(getLocal(), known)) === last) return
       clearTimeout(timer); timer = setTimeout(run, debounceMs)
     },
     now: run,

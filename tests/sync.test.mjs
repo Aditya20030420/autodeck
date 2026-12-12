@@ -34,7 +34,9 @@ const fetchFn = async (url, init = {}) => {
 const task = (id, text, updatedAt = 1) => ({ id, text, done: false, updatedAt })
 function device(code, opts = {}) {
   const d = { tasks: [], archive: [], purged: [], status: null }
+  d.share = opts.share  // this device's choice of what to send (see shareView)
   d.engine = S.createSyncEngine({ url: 'https://x.test', code, fetchFn, WS: opts.WS ?? null, pollMs: 1e9, debounceMs: 5,
+    view: (x, known) => S.shareView(x, known, d.share),
     getLocal: () => ({ tasks: d.tasks, archive: d.archive, purged: d.purged }),
     applyRemote: (r) => {
       d.purged = [...new Set([...d.purged, ...(r.purged || [])])]
@@ -146,4 +148,56 @@ test('the server only upgrades a real websocket request, and rubbish on the live
     ws.send('pong'); ws.send('{"rev":"x"}'); ws.send('{bad')  // must not throw or loop
     await new Promise((r) => setTimeout(r, 100)); assert.notEqual(d.status?.status, 'error')
   } finally { d.engine.stop() }
+})
+
+// what the server holds for a code, read with the code (as a third device would)
+async function serverHas(code) {
+  const k = await S.deriveKeys(code), r = await (await fetchFn(`https://x.test/v1/${k.room}`)).json()
+  return r.data ? await S.decryptJSON(k.key, r.data) : { tasks: [], archive: [] }
+}
+const texts = (d) => d.tasks.map((t) => t.text).sort()
+
+test('only tasks I choose: a private task is never sent, a chosen one is, and switching it on later sends it', async () => {
+  const code = S.newCode(), pc = device(code), phone = device(code, { share: { mode: 'chosen', cats: [], ov: {} } })
+  phone.tasks = [{ ...task('p', 'private secret', 5), category: 'Personal' }, { ...task('w', 'shared one', 5), category: 'Work' }]
+  phone.share.ov.w = true
+  await settle(phone); await settle(pc)
+  assert.deepEqual(texts(pc), ['shared one'])
+  assert.deepEqual((await serverHas(code)).tasks.map((t) => t.text), ['shared one'])  // the private one never reached the server
+  phone.share.ov.p = true; phone.engine.changed(); await new Promise((r) => setTimeout(r, 100)); await settle(pc)
+  assert.deepEqual(texts(pc), ['private secret', 'shared one'])
+})
+
+test('only these categories: tasks follow their category, and a task switch beats the category', async () => {
+  const code = S.newCode(), pc = device(code), phone = device(code, { share: { mode: 'cats', cats: ['Work'], ov: { h: false, f: true } } })
+  phone.tasks = [{ ...task('a', 'work', 5), category: 'Work' }, { ...task('b', 'home', 5), category: 'Personal' },
+    { ...task('h', 'work but private', 5), category: 'Work' }, { ...task('f', 'home but shared', 5), category: 'Personal' }]
+  await settle(phone); await settle(pc)
+  assert.deepEqual(texts(pc), ['home but shared', 'work'])
+})
+
+test('tasks that came from another device keep syncing both ways, even in "only tasks I choose"', async () => {
+  const code = S.newCode(), pc = device(code), phone = device(code, { share: { mode: 'chosen', cats: [], ov: {} } })
+  pc.tasks = [task('1', 'from the PC', 5)]; await settle(pc); await settle(phone)
+  assert.deepEqual(texts(phone), ['from the PC'])
+  phone.tasks = [{ ...phone.tasks[0], text: 'edited on the phone', updatedAt: 99 }, { ...task('2', 'phone only', 5), category: 'Personal' }]
+  phone.engine.changed(); await new Promise((r) => setTimeout(r, 100)); await settle(pc)
+  assert.deepEqual(texts(pc), ['edited on the phone'])  // the shared task followed, the private one stayed
+})
+
+test('a task marked "this device only" stops being sent, and nothing bounces back and forth', async () => {
+  const code = S.newCode(), pc = device(code), phone = device(code, { share: { mode: 'all', cats: [], ov: {} } })
+  pc.tasks = [task('1', 'one', 5), task('2', 'two', 5)]; await settle(pc); await settle(phone)
+  phone.share.ov['1'] = false
+  phone.tasks = phone.tasks.map((t) => (t.id === '1' ? { ...t, text: 'one, edited privately', updatedAt: 50 } : t))
+  phone.engine.changed(); await new Promise((r) => setTimeout(r, 100))
+  for (let i = 0; i < 3; i++) { await settle(pc); await settle(phone) }
+  assert.deepEqual((await serverHas(code)).tasks.map((t) => t.text).sort(), ['one', 'two'])  // the private edit never left the phone
+  assert.ok(phone.tasks.some((t) => t.text === 'one, edited privately'))
+})
+
+test('shareView: "everything" with no private task sends the data untouched', () => {
+  const d = { tasks: [task('1', 'a')], archive: [] }
+  assert.equal(S.shareView(d, new Set(), { mode: 'all', cats: [], ov: { x: true } }), d)
+  assert.equal(S.shareView(d, new Set(), undefined), d)
 })

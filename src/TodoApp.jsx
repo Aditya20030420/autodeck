@@ -8,7 +8,7 @@ import {
   GripVertical, ChevronDown, Download, Upload, X,
   FileText, ClipboardList, Share2, Clipboard, CheckCircle, Settings, Volume2, RotateCw, CalendarDays,
   Archive as ArchiveIcon, ArchiveRestore, Tag, TriangleAlert, House, Sparkles, Building2, ImageOff,
-  Clock3, SkipForward, ChevronLeft, ChevronRight, Target, StickyNote, History as HistoryIcon, SlidersHorizontal, Palette, Info, Keyboard, RotateCcw,
+  Cloud, CloudOff, Clock3, SkipForward, ChevronLeft, ChevronRight, Target, StickyNote, History as HistoryIcon, SlidersHorizontal, Palette, Info, Keyboard, RotateCcw,
 } from 'lucide-react'
 import {
   DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors,
@@ -19,7 +19,7 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import AutoDeckIcon from './AutoDeckIcon.tsx'
 import Skyline, { AURORA_THEMES } from './Skyline.jsx'
-import { SYNC_URL, newCode, cleanCode, createSyncEngine } from './sync.js'
+import { SYNC_URL, newCode, cleanCode, createSyncEngine, shareView, isShared } from './sync.js'
 import { QrShow, QrScan } from './QrCode.jsx'
 // jspdf is lazy-loaded inside exportPDF so its weight isn't in the initial bundle.
 // (Excel export uses dependency-free CSV — see exportCSV.)
@@ -864,11 +864,37 @@ export default function TodoApp() {
   const [syncCode, setSyncCode] = useLocalStorage('todo.syncCode', '')
   const [syncState, setSyncState] = useState({ status: 'off' })
   const syncEng = useRef(null)
+  // Which tasks this device sends (a choice made on THIS device only, never synced): everything, only chosen ones, or only some categories.
+  const [syncMode, setSyncMode] = useLocalStorage('todo.syncMode', 'all')
+  const [syncCats, setSyncCats] = useLocalStorage('todo.syncCats', [])
+  const [syncOv, setSyncOv] = useLocalStorage('todo.syncOverride', {})  // task id -> true (sync it) | false (this device only)
+  const shareCfg = useMemo(() => ({ mode: syncMode, cats: Array.isArray(syncCats) ? syncCats : [], ov: syncOv && typeof syncOv === 'object' ? syncOv : {} }), [syncMode, syncCats, syncOv])
+  const shareRef = useRef(shareCfg)
+  shareRef.current = shareCfg
+  const knownRef = useRef(new Set())  // ids the sync server holds
+  const taskSyncs = (t) => isShared(t, knownRef.current, shareCfg)
+  const toggleTaskSync = useCallback((id) => {
+    const t = syncRef.current.tasks.find((x) => x.id === id)
+    // the updater may run twice, so it must depend only on `o`, not on anything that changes meanwhile
+    if (t) setSyncOv((o) => ({ ...o, [id]: !isShared(t, knownRef.current, { ...shareRef.current, ov: o }) }))
+  }, [setSyncOv])
+  /** Choose what syncs. Leaving "everything": `keep` says whether the tasks that sync now keep syncing or become private. */
+  const pickSyncMode = useCallback((mode, keep) => {
+    const cur = shareRef.current
+    setSyncOv((o) => {
+      if (mode === 'all') return Object.fromEntries(Object.entries(o).filter(([, v]) => v === false))  // a task marked "this device only" stays private
+      const next = { ...o }
+      for (const t of [...syncRef.current.tasks, ...syncRef.current.archive]) if (isShared(t, knownRef.current, cur)) next[t.id] = !!keep
+      return next
+    })
+    setSyncMode(mode)
+  }, [setSyncOv, setSyncMode])
   useEffect(() => {
     if (!syncCode || !SYNC_URL) { syncEng.current = null; setSyncState({ status: 'off' }); return }
     const eng = createSyncEngine({
       url: SYNC_URL, code: syncCode,
       getLocal: () => ({ tasks: syncRef.current.tasks, archive: syncRef.current.archive, purged: storedList('todo.purged') }),
+      view: (d, known) => { knownRef.current = known; return shareView(d, known, shareRef.current) },
       applyRemote: (r) => {
         const purged = new Set([...storedList('todo.purged'), ...(Array.isArray(r.purged) ? r.purged.filter((x) => typeof x === 'string') : [])])
         safe.set('todo.purged', JSON.stringify([...purged].slice(-3000)))
@@ -889,7 +915,7 @@ export default function TodoApp() {
     eng.start()
     return () => { eng.stop(); if (syncEng.current === eng) syncEng.current = null }
   }, [syncCode]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { syncEng.current?.changed() }, [tasks, archive])
+  useEffect(() => { syncEng.current?.changed() }, [tasks, archive, shareCfg])
   const items = useMemo(() => reminderItems(tasks), [tasks])  // every reminder: the tasks' own and their subtasks'
   // The daily rollover: unfinished tasks move on. Completed tasks are never archived, moved, reset or copied by it.
   // (Applied to the LATEST state, never to an older snapshot: an update that arrived from another window meanwhile must not be replaced
@@ -1541,7 +1567,8 @@ export default function TodoApp() {
             remDefaults={remDefaults} setRemDefaults={setRemDefaults}
             categories={categories} setCategories={setCategories} tasks={tasks} dark={dark} setDark={setDark} backdrop={backdrop} setBackdrop={setBackdrop} accent={accent} setAccent={setAccent} textSize={textSize} setTextSize={setTextSize} tod={tod} setTod={setTod} weather={weather} setWeather={setWeather} aurora={aurora} setAurora={setAurora} wind={wind} setWind={setWind} season={season} setSeason={setSeason}
             notify={notify} muted={muted} onRequestNotify={requestNotify}
-            syncCode={syncCode} setSyncCode={setSyncCode} syncState={syncState} onSyncNow={() => syncEng.current?.now()} />
+            syncCode={syncCode} setSyncCode={setSyncCode} syncState={syncState} onSyncNow={() => syncEng.current?.now()}
+            share={{ mode: syncMode, cats: shareCfg.cats, setCats: setSyncCats, onPick: pickSyncMode }} />
         )}
 
         {/* Always-visible reminder banner — sticks to the top until every due task
@@ -1637,6 +1664,7 @@ export default function TodoApp() {
                         highlight={highlightId === task.id} nowTick={nowTick} categories={categories}
                         onToggle={toggle} onEdit={setEditingId} onRename={rename}
                         onDelete={remove} onPostpone={postpone} onDuplicate={duplicate} onPin={togglePin}
+                        sync={syncCode ? (taskSyncs(task) ? 'on' : 'off') : null} onSync={toggleTaskSync}
                         onEditReminder={editReminder}
                         onAddSubtask={addSubtask} onToggleSubtask={toggleSubtask} onRemoveSubtask={removeSubtask} onEditSubtask={editSubtask} />
                     ))}
@@ -1657,6 +1685,7 @@ export default function TodoApp() {
                     highlight={highlightId === task.id} nowTick={nowTick} categories={categories}
                     onToggle={toggle} onEdit={setEditingId} onRename={rename}
                     onDelete={remove} onPostpone={postpone} onDuplicate={duplicate} onPin={togglePin}
+                    sync={syncCode ? (taskSyncs(task) ? 'on' : 'off') : null} onSync={toggleTaskSync}
                     onEditReminder={editReminder}
                     onAddSubtask={addSubtask} onToggleSubtask={toggleSubtask} onRemoveSubtask={removeSubtask} onEditSubtask={editSubtask} />
                 ))}
@@ -3333,7 +3362,7 @@ function SortableTaskCard(props) {
 }
 
 // memo: ticking one task off no longer re-draws every other card (slow with a couple of hundred tasks)
-const TaskCard = memo(function TaskCard({ task, index = 0, editing, highlight, nowTick = Date.now(), categories = DEFAULT_CATEGORIES, onToggle, onEdit, onRename, onDelete, onPostpone, onDuplicate, onPin,
+const TaskCard = memo(function TaskCard({ task, index = 0, editing, highlight, nowTick = Date.now(), categories = DEFAULT_CATEGORIES, onToggle, onEdit, onRename, onDelete, onPostpone, onDuplicate, onPin, sync, onSync,
   onEditReminder, onAddSubtask, onToggleSubtask, onRemoveSubtask, onEditSubtask, dragRef, dragStyle, handleProps, isDragging }) {
   const [draft, setDraft] = useState(task.text)
   const [expanded, setExpanded] = useState(false)
@@ -3429,6 +3458,11 @@ const TaskCard = memo(function TaskCard({ task, index = 0, editing, highlight, n
           <CardAction title={task.pinned ? 'Unpin' : 'Pin to top'} onClick={() => onPin(task.id)}>
             {task.pinned ? <PinOff size={15} /> : <Pin size={15} />}
           </CardAction>
+          {sync && (
+            <CardAction title={sync === 'on' ? 'Syncs to your other devices. Click to keep it on this device only' : 'This device only. Click to sync it'} onClick={() => onSync(task.id)}>
+              {sync === 'on' ? <Cloud size={15} className="text-teal-500" /> : <CloudOff size={15} />}
+            </CardAction>
+          )}
           <CardAction title="Postpone to tomorrow" onClick={() => onPostpone(task.id)}><CalendarArrowUp size={15} /></CardAction>
           <CardAction title="Duplicate" onClick={() => onDuplicate(task.id)}><Copy size={15} /></CardAction>
           <CardAction title="Delete" onClick={() => onDelete(task.id)} danger><Trash2 size={15} /></CardAction>
@@ -3441,6 +3475,11 @@ const TaskCard = memo(function TaskCard({ task, index = 0, editing, highlight, n
         <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold sm:text-[11px]" style={catBadgeStyle(categories, task.category)}>
           <CategoryIcon name={task.category} color="currentColor" size={11} />{task.category}
         </span>
+        {sync === 'off' && (
+          <span className="flex items-center gap-1 rounded-full bg-slate-500/10 px-2 py-0.5 text-[10px] font-semibold text-slate-500 sm:text-[11px] dark:text-slate-400" title="This task is not sent to your other devices">
+            <CloudOff size={10} /> This device only
+          </span>
+        )}
         {task.done && completionDay(task) !== todayStr() && (
           <span className="text-[11px] text-slate-400" title="The day it was completed">Completed {fmtShortDay(completionDay(task))}</span>
         )}
@@ -3819,7 +3858,7 @@ function TitleBar({ dark }) {
 const ROW = 'flex items-center justify-between gap-3 px-4 py-3'
 
 /* Settings → Sync: turn sync on (a new code) or join another device (its code); the tasks follow on every device that has the code. */
-function SyncSection({ code, setCode, state, onNow }) {
+function SyncSection({ code, setCode, state, onNow, share, categories }) {
   const [typed, setTyped] = useState('')
   const [bad, setBad] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -3877,6 +3916,7 @@ function SyncSection({ code, setCode, state, onNow }) {
           <div className="text-xs text-slate-500 dark:text-slate-400">Syncs instantly: a change on one device shows up on the others within a second or so. Also checks once a minute as a backup.</div>
           <button type="button" onClick={onNow} className={`${btn} bg-slate-500/10 text-slate-600 hover:bg-slate-500/20 dark:text-slate-300`}>Sync now</button>
         </div>
+        <ShareChoice share={share} categories={categories} btn={btn} />
         <div className={ROW}>
           <div>
             <div className="font-semibold text-slate-700 dark:text-slate-200">Stop syncing</div>
@@ -3891,7 +3931,56 @@ function SyncSection({ code, setCode, state, onNow }) {
   )
 }
 
-function SettingsPanel({ onClose, soundOn, setSoundOn, volume, setVolume, hpAlarm, setHpAlarm, remDefaults, setRemDefaults, categories, setCategories, tasks, dark, setDark, backdrop, setBackdrop, accent, setAccent, textSize, setTextSize, tod, setTod, weather, setWeather, aurora, setAurora, wind, setWind, season, setSeason, notify, muted, onRequestNotify, syncCode, setSyncCode, syncState, onSyncNow }) {
+/* Settings → Sync → "What to sync": everything, only tasks picked one by one, or only some categories (this device's choice). */
+function ShareChoice({ share, categories, btn }) {
+  const [asking, setAsking] = useState(null)  // a mode waiting for "keep the tasks that sync now, or make them private?"
+  const modes = [
+    ['all', 'Everything', 'All tasks sync. You can mark single tasks as "this device only".'],
+    ['chosen', 'Only tasks I choose', 'New tasks start private. Use the cloud button on a task to sync it.'],
+    ['cats', 'Only these categories', 'Tasks in the ticked categories sync.'],
+  ]
+  const pick = (m) => { if (m === share.mode) return; if (m === 'all') { share.onPick('all'); setAsking(null) } else setAsking(m) }
+  const toggleCat = (name) => share.setCats(share.cats.includes(name) ? share.cats.filter((c) => c !== name) : [...share.cats, name])
+  return (
+    <div className="px-4 py-3">
+      <div className="font-semibold text-slate-700 dark:text-slate-200">What to sync</div>
+      <div className="mt-2 space-y-2" role="radiogroup" aria-label="What to sync">
+        {modes.map(([m, name, text]) => (
+          <div key={m} role="radio" aria-checked={share.mode === m} tabIndex={0} onClick={() => pick(m)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && pick(m)}
+            className={`flex cursor-pointer gap-2.5 rounded-lg border px-3 py-2 ${share.mode === m ? 'border-teal-500 bg-teal-500/5' : 'border-slate-200 dark:border-slate-800'}`}>
+            <span className={`mt-0.5 h-4 w-4 shrink-0 rounded-full border-2 ${share.mode === m ? 'border-[5px] border-teal-500' : 'border-slate-300 dark:border-slate-600'}`} />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">{name}</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">{text}</div>
+              {m === 'cats' && share.mode === 'cats' && (
+                <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1" onClick={(e) => e.stopPropagation()}>
+                  {categories.map((c) => (
+                    <label key={c.name} className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                      <input type="checkbox" checked={share.cats.includes(c.name)} onChange={() => toggleCat(c.name)} /> {c.name}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+      {asking && (
+        <div className="mt-2 rounded-lg bg-slate-500/10 p-3">
+          <div className="text-xs text-slate-600 dark:text-slate-300">Tasks that sync now: keep syncing them, or make them private on this device?</div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" onClick={() => { share.onPick(asking, true); setAsking(null) }} className={`${btn} bg-teal-500/15 text-teal-700 hover:bg-teal-500/25 dark:text-teal-300`}>Keep syncing them</button>
+            <button type="button" onClick={() => { share.onPick(asking, false); setAsking(null) }} className={`${btn} bg-slate-500/10 text-slate-600 hover:bg-slate-500/20 dark:text-slate-300`}>Make them private</button>
+            <button type="button" onClick={() => setAsking(null)} className={`${btn} text-slate-500 hover:bg-slate-500/10`}>Cancel</button>
+          </div>
+        </div>
+      )}
+      <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">A task that stays on this device is never sent, not even scrambled. Copies already on your other devices stay there. This choice applies to this device only.</div>
+    </div>
+  )
+}
+
+function SettingsPanel({ onClose, soundOn, setSoundOn, volume, setVolume, hpAlarm, setHpAlarm, remDefaults, setRemDefaults, categories, setCategories, tasks, dark, setDark, backdrop, setBackdrop, accent, setAccent, textSize, setTextSize, tod, setTod, weather, setWeather, aurora, setAurora, wind, setWind, season, setSeason, notify, muted, onRequestNotify, syncCode, setSyncCode, syncState, onSyncNow, share }) {
   const [tab, setTab] = useState('look')
   const navEl = useRef(null)
   const [pill, setPill] = useState(null)  // {x, y, w, h} of the active tab; null until measured (so the first paint doesn't animate)
@@ -4117,7 +4206,7 @@ function SettingsPanel({ onClose, soundOn, setSoundOn, volume, setVolume, hpAlar
           </SettingsSection>}
 
           {/* Sync between devices */}
-          {tab === 'sync' && <SyncSection code={syncCode} setCode={setSyncCode} state={syncState} onNow={onSyncNow} />}
+          {tab === 'sync' && <SyncSection code={syncCode} setCode={setSyncCode} state={syncState} onNow={onSyncNow} share={share} categories={categories} />}
 
           {/* Sound */}
           {tab === 'sound' && <SettingsSection icon={Volume2} title="Sound">
