@@ -348,3 +348,17 @@ svg:not(.gl-todo) > .gl-tick { stroke-dashoffset: 0; }
 /* Text size: Tailwind sizes everything in rem, so changing the root size scales the whole app */
 html[data-size="sm"] { font-size: 14px; }
 html[data-size="lg"] { font-size: 18px; }
+
+/* Polish pass (ui-ux-pro-max checklist): pointer cursor on every control, tactile press feedback,
+   steady-width numbers so counters and clocks don't jitter, balanced headings. */
+button:not(:disabled), [role="button"], summary, select, label:has(input[type="checkbox"]) { cursor: pointer; }
+button:not(:disabled):active, [role="button"]:active { transform: scale(.97); transition: transform .12s var(--ease-out); }
+body { font-variant-numeric: tabular-nums; }
+h1, h2, h3 { text-wrap: balance; }
+@media (prefers-reduced-motion: reduce) { button:not(:disabled):active, [role="button"]:active { transform: none; } }
+
+/* Legibility: slate-400 labels are ~2.4:1 on the light glass (WCAG wants 4.5:1), so in light mode they step up to slate-500;
+   the 9px/10px micro-labels grow a notch so they stay readable on phones. */
+:root:not(.dark) .text-slate-400 { color: #64748B; }
+.text-\[9px\] { font-size: 10px; }
+.text-\[10px\] { font-size: 11px; }

@@ -2751,7 +2751,7 @@ function ProgressDashboard({ pct, done, total, celebrate, pending = 0, high = 0,
                 <span className="text-xs text-slate-500 dark:text-slate-400"><span className="font-bold text-slate-700 dark:text-slate-200"><CountNum value={activity.week} /></span><span className="ml-1">completed</span></span>
               </div>
               <div className="relative h-20">
-                {ticks.map((t) => (
+                {activity.week > 0 && ticks.map((t) => (
                   <div key={t} aria-hidden="true" className="absolute inset-x-0 border-t border-slate-400/15" style={{ bottom: `${(t / top) * 100}%` }}>
                     <span className="absolute -top-2 left-0 w-5 text-[9px] font-semibold tabular-nums text-slate-400">{t}</span>
                   </div>
