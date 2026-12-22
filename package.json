@@ -1,7 +1,7 @@
 {
   "name": "today-todo",
   "private": true,
-  "version": "1.0.85",
+  "version": "1.0.86",
   "type": "module",
   "description": "AutoDeck — a glassmorphic daily to-do app.",
   "author": "Aditya Ganjoo",
@@ -23,7 +23,8 @@
     },
     "files": [
       "dist/**/*",
-      "electron/**/*"
+      "electron/**/*",
+      "!node_modules/@capacitor/**"
     ],
     "win": {
       "target": [
